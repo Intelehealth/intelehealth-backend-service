@@ -20,6 +20,12 @@
     },
     "socket.io-parser": {
       "debug": "^4.4.0"
+    },
+    "socket.io-client": {
+      "debug": "^4.4.0"
+    },
+    "engine.io-client": {
+      "debug": "^4.4.0"
     }
   },
   "scripts": {
