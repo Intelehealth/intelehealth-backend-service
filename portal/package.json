@@ -20,13 +20,20 @@
     },
     "socket.io-parser": {
       "debug": "^4.4.0"
+    },
+    "socket.io-client": {
+      "debug": "^4.4.0"
+    },
+    "engine.io-client": {
+      "debug": "^4.4.0"
     }
   },
   "scripts": {
     "start": "node bin/www",
     "dev": "npx nodemon bin/www",
-    "migrate": "node_modules/sequelize-cli/lib/sequelize db:migrate",
-    "debug": "nodemon --inspect bin/www"
+    "migrate": "node node_modules/sequelize-cli/lib/sequelize db:migrate",
+    "debug": "nodemon --inspect bin/www",
+    "test": "node --test test/"
   },
   "dependencies": {
     "archiver": "^3.1.1",
