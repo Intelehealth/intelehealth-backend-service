@@ -12,7 +12,8 @@ const {
   asyncForEach,
   getDataFromQuery,
   sendCloudNotification,
-  sendWebPushNotification
+  sendWebPushNotification,
+  toJsonArray
 } = require("../handlers/helper");
 
 const {
@@ -646,7 +647,7 @@ WHERE
   }) => {
     logStream('debug','Appointment Service', 'Get Month Slots');
     let dates = [];
-    const slots = schedule.slotSchedule.filter((s) => s.startTime && s.endTime);
+    const slots = toJsonArray(schedule.slotSchedule).filter((s) => s.startTime && s.endTime);
     const slotDays = slots
       .map((s) => moment(s.date).get("date"))
       .sort((a, b) => a - b);
@@ -702,7 +703,7 @@ WHERE
   }) => {
     logStream('debug','Appointment Service', 'Get Week Slots');
     let dates = [];
-    const slots = schedule.slotSchedule.filter((s) => s.startTime && s.endTime);
+    const slots = toJsonArray(schedule.slotSchedule).filter((s) => s.startTime && s.endTime);
     const slotDays = slots.map((s) => s.day);
     schedule.daysToSchedule = days.filter((d) => slotDays.includes(d.day));
 
@@ -1425,7 +1426,7 @@ WHERE
       const opts = { where: { userUuid, month, year  } };
     
       const schedule = await this.getUserAppointmentSchedule(opts);
-      if(schedule?.daysOff?.includes(date)) throw new Error(MESSAGE.APPOINTMENT.CANNOT_SCHEDULE_THE_VISIT);
+      if(toJsonArray(schedule?.daysOff).includes(date)) throw new Error(MESSAGE.APPOINTMENT.CANNOT_SCHEDULE_THE_VISIT);
       
       return {schedule};
     } catch (error) {
