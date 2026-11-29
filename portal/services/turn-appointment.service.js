@@ -11,6 +11,7 @@ const axios = require("axios");
 const { MESSAGE } = require("../constants/messages");
 const { logStream } = require("../logger/index");
 const Constant = require("../constants/constant");
+const { toJsonArray } = require("../handlers/helper");
 
 module.exports = (function () {
   const DATE_FORMAT = "DD/MM/YYYY";
@@ -55,7 +56,7 @@ module.exports = (function () {
 
   const getMonthSlots = ({ schedule, days, SLOT_DURATION,SLOT_GAP,SLOT_DURATION_UNIT }) => {
     let dates = [];
-    const slots = schedule.slotSchedule.filter((s) => s.startTime && s.endTime);
+    const slots = toJsonArray(schedule.slotSchedule).filter((s) => s.startTime && s.endTime);
     const slotDays = slots
       .map((s) => moment(s.date).get("date"))
       .sort((a, b) => a - b);

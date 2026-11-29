@@ -220,6 +220,24 @@ const getDataFromQuery = (query) =>
   });
 
 /**
+ * Parse a JSON column value into an array.
+ * MariaDB stores JSON as LONGTEXT, so raw queries return it as a string.
+ * @param {*} value - JSON column value (array, JSON string or null)
+ */
+const toJsonArray = (value) => {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (error) {
+      return [];
+    }
+  }
+  return [];
+};
+
+/**
  * Generate hash
  * @param { number } length - Length
  */
@@ -238,5 +256,6 @@ module.exports = {
   asyncForEach,
   getDataFromQuery,
   generateHash,
-  sendPrescriptionCloudNotification
+  sendPrescriptionCloudNotification,
+  toJsonArray
 };
