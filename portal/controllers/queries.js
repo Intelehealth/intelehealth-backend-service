@@ -211,7 +211,8 @@ module.exports = (function () {
                 and hasSpecialistNote = 0
             ) then "Awaiting Consult"
             when (encounter_type = 9) then "Visit In Progress"
-            when (encounter_type) = 15 then "Priority"
+            -- Flagged (15) may not be the latest encounter if it was saved before Vitals/ADULTINITIAL in the same upload
+            when (encounter_type = 15 or flagged = 1) then "Priority"
             when (
                 (
                     encounter_type = 1
@@ -235,6 +236,12 @@ module.exports = (function () {
                         else 0
                     end
                 ) as com_enc,
+                max(
+                    case
+                        when (encounter_type = 15) then 1
+                        else 0
+                    end
+                ) as flagged,
                 max(
                     case
                         when attribute_type_id = 5 then value_reference
