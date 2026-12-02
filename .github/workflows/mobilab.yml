@@ -15,6 +15,7 @@
 # On the server, before the first run:
 #   /home/ubuntu/deploy/mobilab-microservice/.env must exist
 #   /home/ubuntu/deploy/mobilab-microservice/.pem/ must exist (public_key.pem etc.)
+#   /etc/letsencrypt/live/<domain>/ must hold the SSL certificate (app serves HTTPS)
 
 name: Mobilab Deploy
 
@@ -103,6 +104,11 @@ jobs:
               rm -f "\$REMOTE_TAR"
               exit 1
             fi
+            if [ ! -d /etc/letsencrypt/live ]; then
+              echo "Error: /etc/letsencrypt/live not found - SSL certificate missing on this host"
+              rm -f "\$REMOTE_TAR"
+              exit 1
+            fi
             docker load -i "\$REMOTE_TAR"
             rm "\$REMOTE_TAR"
             docker rm -f \$DOCKER_IMAGE_NAME 2>/dev/null || true
@@ -112,6 +118,7 @@ jobs:
               -p 0.0.0.0:${{ env.HOST_PORT }}:${{ env.CONTAINER_PORT }} \
               --env-file \$ENV_FILE_PATH \
               -v \$PEM_FOLDER_PATH:/app/.pem:ro \
+              --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
               \$DOCKER_IMAGE_NAME:${{ github.sha }}
             docker image prune -f
             echo "Mobilab deployment to nasstaging completed successfully"
