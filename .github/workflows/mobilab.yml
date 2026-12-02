@@ -1,4 +1,4 @@
-# Mobilab Deploy (NASSTAGING)
+# Mobilab Deploy (NASSTAGING) 
 #
 # Builds the mobilab-microservice Docker image (amd64, native) and deploys it
 # to the NASSTAGING host.
