@@ -80,6 +80,69 @@ const obsValue = (obsRow) => {
   return '';
 };
 
+const escapeControlCharacters = (text) =>
+  text
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\t/g, '\\t')
+    .replace(/[\u0000-\u001f]/g, '');
+
+const parseLocalizedJson = (text) => {
+  try {
+    return { parsed: JSON.parse(text), ok: true };
+  } catch (error) {
+    try {
+      return { parsed: JSON.parse(escapeControlCharacters(text)), ok: true };
+    } catch (retryError) {
+      return { parsed: null, ok: false };
+    }
+  }
+};
+
+const isUsableText = (value) => typeof value === 'string' && value.trim() !== '';
+
+const pickLocalizedText = (localized) => {
+  if (isUsableText(localized.en)) {
+    return { text: localized.en, reason: null };
+  }
+  const fallbackKey = Object.keys(localized).find((key) => key !== 'en' && isUsableText(localized[key]));
+  if (fallbackKey) {
+    return { text: localized[fallbackKey], reason: `en text missing, used ${fallbackKey}` };
+  }
+  return { text: '', reason: 'no usable text in localized value' };
+};
+
+const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const resolveEnglishText = (value) => {
+  if (value === null || value === undefined) {
+    return { text: '', reason: null };
+  }
+  if (isPlainObject(value)) {
+    return pickLocalizedText(value);
+  }
+  if (typeof value !== 'string') {
+    return { text: String(value), reason: null };
+  }
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return { text: '', reason: null };
+  }
+  if (!trimmed.startsWith('{')) {
+    return { text: value, reason: null };
+  }
+  const { parsed, ok } = parseLocalizedJson(trimmed);
+  if (!ok) {
+    return { text: value, reason: 'localized value is not valid JSON, sent as is' };
+  }
+  if (!isPlainObject(parsed)) {
+    return { text: value, reason: null };
+  }
+  return pickLocalizedText(parsed);
+};
+
+const englishText = (value) => resolveEnglishText(value).text;
+
 const groupObsByEncounterType = (obsRows) => {
   const grouped = {};
   (obsRows || []).forEach((row) => {
@@ -99,7 +162,11 @@ const buildCaseHistory = (visitRow) => {
 
   const sectionText = SECTIONS.map(({ key, match }) => {
     const row = adultInitial.find((o) => conceptDisplay(o).includes(match));
-    return `${key}: ${formatText(obsValue(row))}`;
+    const { text, reason } = resolveEnglishText(obsValue(row));
+    if (reason) {
+      console.warn(`[ddx-worker] ${visitRow?.uuid || 'unknown visit'} ${key}: ${reason}`);
+    }
+    return `${key}: ${formatText(text)}`;
   }).join('\n\n');
 
   const vitalPayload = vitals.length
@@ -162,6 +229,7 @@ const buildCasePayload = (visitRow, { jsonEnabled = false } = {}) => {
 
 module.exports = {
   buildCaseHistory,
+  englishText,
   groupObsByEncounterType,
   hashPayload,
   serializePayload,
