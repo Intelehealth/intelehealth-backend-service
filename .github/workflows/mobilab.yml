@@ -1,4 +1,4 @@
-# Mobilab Deploy (NASSTAGING) 
+# Mobilab Deploy (NASSTAGING)
 #
 # Builds the mobilab-microservice Docker image (amd64, native) and deploys it
 # to the NASSTAGING host.
@@ -14,6 +14,7 @@
 #
 # On the server, before the first run:
 #   /home/ubuntu/deploy/mobilab-microservice/.env must exist
+#   /home/ubuntu/deploy/mobilab-microservice/.pem/ must exist (public_key.pem etc.)
 
 name: Mobilab Deploy
 
@@ -37,8 +38,8 @@ env:
   # CHECK THESE: the port the app listens on inside the container, and the
   # port to expose on the server. The host port must not clash with other
   # services on NASSTAGING (web-rtc already uses 3000).
-  CONTAINER_PORT: 3000
-  HOST_PORT: 3001
+  CONTAINER_PORT: 3070
+  HOST_PORT: 3070
 
 jobs:
   build-and-deploy:
@@ -46,6 +47,7 @@ jobs:
     env:
       REMOTE_PORT: 22
       ENV_FILE_PATH: /home/ubuntu/deploy/mobilab-microservice/.env
+      PEM_FOLDER_PATH: /home/ubuntu/deploy/mobilab-microservice/.pem
       REMOTE_HOST: ${{ secrets.NASSTAGING_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
@@ -89,9 +91,15 @@ jobs:
             set -e
             DOCKER_IMAGE_NAME="${{ env.DOCKER_IMAGE_NAME }}"
             ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
+            PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
             REMOTE_TAR="$REMOTE_TAR"
             if [ ! -f "\$ENV_FILE_PATH" ]; then
               echo "Error: .env file not found at \$ENV_FILE_PATH"
+              rm -f "\$REMOTE_TAR"
+              exit 1
+            fi
+            if [ ! -f "\$PEM_FOLDER_PATH/public_key.pem" ]; then
+              echo "Error: public_key.pem not found in \$PEM_FOLDER_PATH"
               rm -f "\$REMOTE_TAR"
               exit 1
             fi
@@ -103,6 +111,7 @@ jobs:
               --restart unless-stopped \
               -p 0.0.0.0:${{ env.HOST_PORT }}:${{ env.CONTAINER_PORT }} \
               --env-file \$ENV_FILE_PATH \
+              -v \$PEM_FOLDER_PATH:/app/.pem:ro \
               \$DOCKER_IMAGE_NAME:${{ github.sha }}
             docker image prune -f
             echo "Mobilab deployment to nasstaging completed successfully"
