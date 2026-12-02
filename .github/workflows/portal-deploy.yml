@@ -188,7 +188,6 @@ jobs:
       TURN_HOST: ${{ secrets.TURN_HOST }}
       PATHQA_HOST: ${{ secrets.PATHQA_HOST }}
       NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
-      NASPROD_HOST: ${{ secrets.NASPROD_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
     steps:
