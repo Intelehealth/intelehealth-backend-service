@@ -12,6 +12,10 @@
 #   DEV_USER          SSH username
 #   DEV_SSH_KEY       SSH private key
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 name: Mobilap Deploy
 
 on:
