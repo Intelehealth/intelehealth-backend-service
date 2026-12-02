@@ -97,10 +97,10 @@ test("unanswered, rejected and failed attempts end with zero duration", () => {
   }
 });
 
-test("doctor cancel within 100 ms of placing the call is an immediate cancel", () => {
+test("doctor cancel within 5 s of placing the call is an immediate cancel", () => {
   const now = Date.now();
   assert.equal(service.outcomeChanges(ringingRow({ createdAt: new Date(now - 50) }), "doctorCancelled", now).reason, "Doctor cancelled the call immediately");
-  const later = service.outcomeChanges(ringingRow({ createdAt: new Date(now - 3000) }), "doctorCancelled", now);
+  const later = service.outcomeChanges(ringingRow({ createdAt: new Date(now - 6000) }), "doctorCancelled", now);
   assert.equal(later.call_status, "cancelled");
   assert.equal(later.reason, "Doctor cancelled the call");
 });

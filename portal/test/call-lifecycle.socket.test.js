@@ -125,8 +125,8 @@ test("successful video call: connected, then ended by the doctor", async () => {
   await connected(call);
   assert.equal(call.row.call_status, "success");
   assert.equal(call.row.reason, "Call connected successfully");
-  assert.ok(call.row.connected_at instanceof Date);
-  call.row.connected_at = new Date(call.row.connected_at.getTime() - 42000);
+  assert.ok(call.row.start_time instanceof Date);
+  call.row.start_time = new Date(call.row.start_time.getTime() - 42000);
 
   await bye(call, { endedBy: "doctor" });
   assert.equal(call.row.call_status, "success");

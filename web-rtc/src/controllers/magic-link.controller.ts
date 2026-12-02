@@ -5,8 +5,25 @@ import {
   decryptMagic,
   verifyShortCode,
 } from '../services/magic-link.service';
-import { findById, slotStartMillis } from '../services/appointment.repository';
+import { findById, findBookedByVisitUuid, slotStartMillis } from '../services/appointment.repository';
 import { sendDoctorWaiting } from '../services/turn-io.service';
+import { markJoinClicked } from '../services/turn-call-link.repository';
+
+// Every "Join Consultation" link (booking message, reminder, doctor-waiting)
+// lands on the join page, which calls redeem. WhatsApp's link preview never
+// runs the page, so it never reaches here. Never block the call on this.
+async function recordJoinClick(visitUuid: string): Promise<void> {
+  try {
+    const appointment = visitUuid ? await findBookedByVisitUuid(visitUuid) : null;
+    if (!appointment) {
+      console.log(`[magic-link] join click: no booked appointment for visit ${visitUuid}`);
+      return;
+    }
+    await markJoinClicked(String(appointment.id));
+  } catch (err: any) {
+    console.error(`[magic-link] visit ${visitUuid}: could not record join click:`, err?.message || err);
+  }
+}
 
 const notice = (title: string, detail: string) => `<!doctype html>
 <html><head><meta charset="utf-8">
@@ -150,6 +167,8 @@ export class MagicLinkController {
         .status(410)
         .json({ success: false, message: 'This link has expired.' });
     }
+
+    await recordJoinClick(payload.visitUuid);
 
     return res.json({
       success: true,

@@ -1,11 +1,6 @@
 import { QueryInterface } from 'sequelize';
 
-/**
- * "Visit Summary V2" switch: when enabled, the doctor webapp opens the new visit summary
- * (visit-summary-v2) instead of the old one. Seeded OFF, so deploying changes nothing until an
- * admin turns it on (Admin Actions → Visit Summary V2 → toggle + Publish).
- */
-/** @type {import('sequelize-cli').Migration} */
+/** @type {import('sequelize-cli').Seeder} */
 module.exports = {
   up: (queryInterface: QueryInterface): Promise<void> => queryInterface.sequelize.transaction(
     async (transaction) => {
