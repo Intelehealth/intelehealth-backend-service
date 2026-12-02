@@ -44,15 +44,15 @@ jobs:
         with:
           node-version: '18'
           cache: 'npm'
-          cache-dependency-path: mobilab/package-lock.json
+          cache-dependency-path: web-rtc/package-lock.json
 
       - name: Install dependencies
-        run: npm i --production=false
-        working-directory: mobilab
+        run: npm ci --production=false
+        working-directory: web-rtc
 
       - name: Build Docker image
         run: |
-          cd mobilab
+          cd web-rtc
           docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} .
           docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > ../app-image.tar
 
