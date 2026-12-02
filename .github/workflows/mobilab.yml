@@ -1,22 +1,21 @@
 # Mobilab Deploy (NASSTAGING)
 #
-# Builds the web-rtc Docker image (amd64, native) and deploys it to the
-# NASSTAGING host.
+# Builds the mobilab-microservice Docker image (amd64, native) and deploys it
+# to the NASSTAGING host.
 #
 # Triggers:
-#   - push to staging_master (web-rtc/** or this workflow changed)
+#   - push to staging_master (mobilab-microservice/** or this workflow changed)
 #   - workflow_dispatch (manual)
 #
 # Required secrets:
 #   NASSTAGING_HOST   SSH hostname/IP of the NASSTAGING server
 #   DEV_USER          SSH username
 #   DEV_SSH_KEY       SSH private key
+#
+# On the server, before the first run:
+#   /home/ubuntu/deploy/mobilab-microservice/.env must exist
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
-name: Mobilap Deploy
+name: Mobilab Deploy
 
 on:
   workflow_dispatch:
@@ -26,16 +25,27 @@ on:
       - 'mobilab-microservice/**'
       - '.github/workflows/mobilab.yml'
 
+# One deploy per branch at a time; a newer push waits instead of taking
+# another runner. Never cancel a deploy mid-way.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
+  SERVICE_DIR: mobilab-microservice
   DOCKER_IMAGE_NAME: mobilab-microservice
+  # CHECK THESE: the port the app listens on inside the container, and the
+  # port to expose on the server. The host port must not clash with other
+  # services on NASSTAGING (web-rtc already uses 3000).
+  CONTAINER_PORT: 3000
+  HOST_PORT: 3001
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
     env:
       REMOTE_PORT: 22
-      ENV_FILE_PATH: /home/ubuntu/deploy/mobilab/.env
-      PEM_FOLDER_PATH: /home/ubuntu/deploy/mobilab/.pem
+      ENV_FILE_PATH: /home/ubuntu/deploy/mobilab-microservice/.env
       REMOTE_HOST: ${{ secrets.NASSTAGING_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
@@ -51,12 +61,12 @@ jobs:
           cache-dependency-path: mobilab-microservice/package-lock.json
 
       - name: Install dependencies
-        run: npm ci --production=false
-        working-directory: mobilab-microservice
+        run: npm i --production=false
+        working-directory: ${{ env.SERVICE_DIR }}
 
       - name: Build Docker image
         run: |
-          cd mobilab
+          cd $SERVICE_DIR
           docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} .
           docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > ../app-image.tar
 
@@ -66,7 +76,7 @@ jobs:
           chmod 700 ~/.ssh
           echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          REMOTE_TAR="/tmp/app-image-nasstaging-${{ github.run_id }}.tar"
+          REMOTE_TAR="/tmp/mobilab-image-${{ github.run_id }}.tar"
           scp -i ~/.ssh/deploy_key \
               -o StrictHostKeyChecking=no \
               -P $REMOTE_PORT \
@@ -79,31 +89,21 @@ jobs:
             set -e
             DOCKER_IMAGE_NAME="${{ env.DOCKER_IMAGE_NAME }}"
             ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
-            PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
             REMOTE_TAR="$REMOTE_TAR"
-            docker load -i "\$REMOTE_TAR"
-            rm "\$REMOTE_TAR"
-            docker stop \$DOCKER_IMAGE_NAME || true
-            docker rm \$DOCKER_IMAGE_NAME || true
             if [ ! -f "\$ENV_FILE_PATH" ]; then
               echo "Error: .env file not found at \$ENV_FILE_PATH"
+              rm -f "\$REMOTE_TAR"
               exit 1
             fi
-            if [ ! -d "\$PEM_FOLDER_PATH" ]; then
-              echo "Error: .pem folder not found at \$PEM_FOLDER_PATH"
-              exit 1
-            fi
-            lsof -ti:3070 | xargs kill -9 2>/dev/null || true
-            docker ps -a | grep \$DOCKER_IMAGE_NAME | awk '{print \$1}' | xargs -r docker rm -f 2>/dev/null || true
-            sleep 2
+            docker load -i "\$REMOTE_TAR"
+            rm "\$REMOTE_TAR"
+            docker rm -f \$DOCKER_IMAGE_NAME 2>/dev/null || true
             docker run -d \
               --name \$DOCKER_IMAGE_NAME \
               --restart unless-stopped \
-              -p 0.0.0.0:3070:3070 \
+              -p 0.0.0.0:${{ env.HOST_PORT }}:${{ env.CONTAINER_PORT }} \
               --env-file \$ENV_FILE_PATH \
-              -v \$PEM_FOLDER_PATH:/app/.pem \
-              --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
               \$DOCKER_IMAGE_NAME:${{ github.sha }}
             docker image prune -f
-            echo "Web-rtc deployment to nasstaging completed successfully"
+            echo "Mobilab deployment to nasstaging completed successfully"
           EOF
