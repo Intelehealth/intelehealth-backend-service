@@ -31,14 +31,19 @@ name: Cron Microservice Deploy
 on:
   workflow_dispatch:
     inputs:
-      deploy_nasstaging:
-        description: 'Deploy to NASSTAGING host'
+      deploy_ttxai:
+        description: 'Deploy to ttxai host'
         type: boolean
         default: false  
+      deploy_nasstaging:
+        description: 'Deploy to nasstaging host'
+        type: boolean
+        default: false
   push:
-    branches: [development_master]
+    branches: [development_master, staging_master]
     paths:
       - 'cron-microservice/**'
+      - '.github/workflows/cron-microservice-deploy.yml'
 
 env:
   DOCKER_IMAGE_NAME: cron-microservice
@@ -53,9 +58,16 @@ jobs:
         id: set-matrix
         run: |
           if [ "${{ github.event_name }}" == "push" ]; then
-            matrix='{"include":[{"environment":"nasstaging"}]}'
+            if [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
+              matrix='{"include":[{"environment":"nasstaging"}]}'
+            else
+              matrix='{"include":[{"environment":"ttxai"}]}'
+            fi
           else
             includes='[]'
+            if [ "${{ inputs.deploy_ttxai }}" == "true" ]; then
+              includes=$(echo "$includes" | jq -c '. += [{"environment":"ttxai"}]')
+            fi
             if [ "${{ inputs.deploy_nasstaging }}" == "true" ]; then
               includes=$(echo "$includes" | jq -c '. += [{"environment":"nasstaging"}]')
             fi
@@ -123,19 +135,10 @@ jobs:
       REMOTE_PORT: 22
       ENV_FILE_PATH: /home/ubuntu/deploy/cron-microservice/.env
       # All host secrets mapped upfront — dynamic secret refs aren't supported in GitHub Actions
-     
-      NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
+      REMOTE_HOST: ${{ matrix.environment == 'nasstaging' && secrets.NASSTAGING_HOST || secrets.TTXAI_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
-      
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
     steps:
-      - name: Resolve host for environment
-        run: |
-          case "${{ matrix.environment }}" in
-            nasstaging) echo "REMOTE_HOST=$NASSTAGING_HOST" >> $GITHUB_ENV ;;
-            *)    echo "Unknown environment: ${{ matrix.environment }}"; exit 1 ;;
-          esac
-
       - name: Download image artifact
         uses: actions/download-artifact@v4
         with:

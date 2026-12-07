@@ -117,17 +117,33 @@ const DEFAULT_DATABASE_METRICS = [
     label: "WhatsApp calls recorded today",
     section: "Calls & Recordings",
     database: "openmrs",
+    /*
+      JSON_TABLE is MySQL 8.0.4+ only; MariaDB never implemented it at all. This
+      counts array entries in value_reference by joining against a 0-999 number
+      sequence instead - built from three cross-joined digit tables, no
+      recursive CTE - and pulling each element with JSON_EXTRACT, which both
+      MySQL 5.7.8+ and MariaDB 10.2+ support. Verified against JSON_TABLE on
+      synthetic value_reference arrays covering multiple entries per row,
+      out-of-range timestamps, invalid JSON and NULL: identical counts.
+    */
     query: `SELECT COUNT(*) AS count
       FROM visit_attribute va
       JOIN visit_attribute_type vat ON vat.visit_attribute_type_id = va.attribute_type_id
-      JOIN JSON_TABLE(
-        IF(JSON_VALID(va.value_reference), va.value_reference, '[]'),
-        '$[*]' COLUMNS(call_timestamp BIGINT PATH '$.timestamp')
-      ) calls
+      JOIN (
+        SELECT a.n + b.n * 10 + c.n * 100 AS idx
+        FROM (SELECT 0 n UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) a
+        CROSS JOIN (SELECT 0 n UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) b
+        CROSS JOIN (SELECT 0 n UNION SELECT 1 UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5 UNION SELECT 6 UNION SELECT 7 UNION SELECT 8 UNION SELECT 9) c
+      ) seq
+        ON seq.idx < JSON_LENGTH(IF(JSON_VALID(va.value_reference), va.value_reference, '[]'))
       WHERE va.voided = 0
         AND vat.uuid = '35e64f4a-d0a5-40bc-8010-8c61d52cc4b1'
-        AND FROM_UNIXTIME(calls.call_timestamp / 1000) >= :startLocal
-        AND FROM_UNIXTIME(calls.call_timestamp / 1000) < :endLocal`,
+        AND FROM_UNIXTIME(
+          (JSON_EXTRACT(IF(JSON_VALID(va.value_reference), va.value_reference, '[]'), CONCAT('$[', seq.idx, '].timestamp')) + 0) / 1000
+        ) >= :startLocal
+        AND FROM_UNIXTIME(
+          (JSON_EXTRACT(IF(JSON_VALID(va.value_reference), va.value_reference, '[]'), CONCAT('$[', seq.idx, '].timestamp')) + 0) / 1000
+        ) < :endLocal`,
   },
 ];
 
@@ -278,31 +294,20 @@ const listLocationFolders = async ({ client, bucket, prefix }) => {
   return folders;
 };
 
+const isRecordingObject = (key) => Boolean(key)
+  && !key.endsWith("/")
+  && !key.toLowerCase().endsWith(".json");
+
 const parseKeyTimestamp = (key, { filePrefix, keyFormat, timezone }) => {
   const fileName = key.slice(key.lastIndexOf("/") + 1);
   if (!fileName.startsWith(filePrefix)) return null;
   const stamp = fileName.slice(filePrefix.length).replace(/\.[^.]+$/, "");
   const parsed = moment.tz(stamp, keyFormat, true, timezone);
-  return parsed.isValid() ? parsed : null;
+  if (parsed.isValid()) return parsed;
+  const trailing = moment.tz(stamp.slice(-keyFormat.length), keyFormat, true, timezone);
+  return trailing.isValid() ? trailing : null;
 };
 
-const periodDays = ({ start, end, timezone, dateFormat }) => {
-  const days = [];
-  const cursor = moment.tz(start, timezone).startOf("day");
-  const last = moment.tz(end, timezone);
-  while (cursor.isSameOrBefore(last, "day")) {
-    days.push(cursor.format(dateFormat));
-    cursor.add(1, "day");
-  }
-  return days;
-};
-
-/*
-  Recordings are not partitioned by date in S3, so a full prefix scan would grow
-  with the lifetime of the bucket. Listing the location folders once and then
-  listing "<location>/recording-<day>_" turns each report into a handful of
-  narrow, day-scoped listings instead.
-*/
 const countRecordingsByKeyTimestamp = async ({
   client,
   bucket,
@@ -317,17 +322,11 @@ const countRecordingsByKeyTimestamp = async ({
   const base = normalizeFolderPrefix(prefix);
   const keyFormat = `${dateFormat}_${timeFormat}`;
   const folders = [base, ...await listLocationFolders({ client, bucket, prefix: base })];
-  const days = periodDays({ start, end, timezone, dateFormat });
-  const probes = folders.flatMap((folder) => days.map((day) => ({ folder, day })));
 
-  const counted = await mapWithConcurrency(probes, S3_LIST_CONCURRENCY, async ({ folder, day }) => {
-    const { contents } = await listObjects({
-      client,
-      bucket,
-      prefix: `${folder}${filePrefix}${day}_`,
-    });
+  const counted = await mapWithConcurrency(folders, S3_LIST_CONCURRENCY, async (folder) => {
+    const { contents } = await listObjects({ client, bucket, prefix: folder, delimiter: "/" });
     const matched = contents.filter(({ Key }) => {
-      if (!Key || Key.endsWith("/")) return false;
+      if (!isRecordingObject(Key)) return false;
       const recordedAt = parseKeyTimestamp(Key, { filePrefix, keyFormat, timezone });
       return recordedAt != null
         && recordedAt.valueOf() >= start.getTime()

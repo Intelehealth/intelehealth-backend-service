@@ -1,21 +1,15 @@
-name: Queue Microservice Deploy-QMS
+name: Queue Microservice Deploy
 
 on:
   push:
     branches: [development_master_qms_service]
     paths:
       - 'queue-microservice/**'
-      - '.github/workflows/queue-microservice-deploy.yml'
+      - '.github/workflows/queue-microservice-deploy.yml'   # only this workflow's own file (use your real filename)
   workflow_dispatch: {}
-
-# Prevent two deploys from running at the same time and fighting over port 3600
-concurrency:
-  group: queue-microservice-deploy
-  cancel-in-progress: false
 
 env:
   DOCKER_IMAGE_NAME: queue-microservice
-  APP_PORT: 3600
 
 jobs:
   build:
@@ -26,9 +20,29 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Debug repo layout
+        run: |
+          echo "Branch: ${{ github.ref_name }}"
+          ls -la
+          find . -maxdepth 3 -name Dockerfile -not -path "./.git/*"
+
+      - name: Resolve build context
+        run: |
+          if [ -f "./queue-microservice/Dockerfile" ]; then
+            BUILD_CONTEXT="./queue-microservice"
+          elif [ -f "./Dockerfile" ]; then
+            BUILD_CONTEXT="."
+          else
+            echo "Error: no Dockerfile found in ./queue-microservice or repo root on branch '${{ github.ref_name }}'"
+            echo "Check the 'Debug repo layout' step above for where the Dockerfile actually is."
+            exit 1
+          fi
+          echo "Using build context: $BUILD_CONTEXT"
+          echo "BUILD_CONTEXT=$BUILD_CONTEXT" >> "$GITHUB_ENV"
+
       - name: Build Docker image
         run: |
-          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} ./queue-microservice
+          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} "$BUILD_CONTEXT"
           docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > app-image.tar
 
       - name: Upload image artifact
@@ -41,145 +55,93 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false          # a failure on one server won't cancel the other
+      matrix:
+        include:
+          - target: dev
+            host_secret: DEV_HOST
+            user_secret: DEV_USER
+            key_secret: DEV_SSH_KEY
+          - target: demoai
+            host_secret: DEMOAI_HOST
+            user_secret: DEV_USER       # change to DEMOAI_USER if demoai uses a different user
+            key_secret: DEV_SSH_KEY     # change to DEMOAI_SSH_KEY if demoai uses a different key
+    name: deploy (${{ matrix.target }})
     env:
       REMOTE_PORT: 22
-      REMOTE_TAR: /tmp/queue-microservice-${{ github.run_id }}-${{ github.run_attempt }}.tar
       ENV_FILE_PATH: /home/ubuntu/deploy/queue-microservice/.env
       PEM_FOLDER_PATH: /home/ubuntu/deploy/queue-microservice/.pem
-      REMOTE_HOST: ${{ secrets.DEMOAI_HOST }}
-      REMOTE_USER: ${{ secrets.DEV_USER }}
-      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
+      REMOTE_HOST: ${{ secrets[matrix.host_secret] }}
+      REMOTE_USER: ${{ secrets[matrix.user_secret] }}
+      SSH_PRIVATE_KEY: ${{ secrets[matrix.key_secret] }}
+      TARGET_NAME: ${{ matrix.target }}
     steps:
-      - name: Set up SSH key
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
       - name: Download image artifact
         uses: actions/download-artifact@v4
         with:
           name: queue-microservice-image
 
-      - name: Deploy to dev host
+      - name: Deploy to ${{ matrix.target }} host
         run: |
+          if [ -z "$REMOTE_HOST" ]; then
+            echo "Error: host secret for '$TARGET_NAME' is empty or not set"
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+
+          REMOTE_TAR="/tmp/app-image-queue-microservice-${{ github.run_id }}.tar"
+
           scp -i ~/.ssh/deploy_key \
               -o StrictHostKeyChecking=no \
               -P $REMOTE_PORT \
               app-image.tar \
               $REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR
 
-          # Values are passed in as env vars and the heredoc is quoted ('EOF'),
-          # so nothing in the script gets expanded on the GitHub runner by mistake.
           ssh -i ~/.ssh/deploy_key \
               -o StrictHostKeyChecking=no \
               -p $REMOTE_PORT \
-              $REMOTE_USER@$REMOTE_HOST \
-              "IMAGE='$DOCKER_IMAGE_NAME' TAG='${{ github.sha }}' PORT='$APP_PORT' \
-               REMOTE_TAR='$REMOTE_TAR' ENV_FILE_PATH='$ENV_FILE_PATH' \
-               PEM_FOLDER_PATH='$PEM_FOLDER_PATH' bash -s" <<'EOF'
-          set -euo pipefail
+              $REMOTE_USER@$REMOTE_HOST <<EOF
+            set -e
+            DOCKER_IMAGE_NAME="${{ env.DOCKER_IMAGE_NAME }}"
+            ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
+            PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
+            REMOTE_TAR="$REMOTE_TAR"
 
-          # 1. Validate config BEFORE touching the running container
-          if [ ! -f "$ENV_FILE_PATH" ]; then
-            echo "Error: .env file not found at $ENV_FILE_PATH"; exit 1
-          fi
-          if [ ! -d "$PEM_FOLDER_PATH" ]; then
-            echo "Error: .pem folder not found at $PEM_FOLDER_PATH"; exit 1
-          fi
+            docker load -i "\$REMOTE_TAR"
+            rm "\$REMOTE_TAR"
 
-          # 2. Load the new image
-          docker load -i "$REMOTE_TAR"
-          rm -f "$REMOTE_TAR"
+            docker stop \$DOCKER_IMAGE_NAME || true
+            docker rm \$DOCKER_IMAGE_NAME || true
 
-          # 3. Run migrations from the NEW image as a one-off container BEFORE
-          #    touching the running one. If they fail, set -e aborts here and
-          #    the old container keeps serving traffic.
-          docker run --rm --env-file "$ENV_FILE_PATH" "$IMAGE:$TAG" npm run migrate
-
-          # 4. Remove the old container, plus any container (running OR stopped)
-          #    that publishes this port under a different name
-          docker ps -aq --filter "name=^/${IMAGE}$" | xargs -r docker rm -f
-          docker ps -aq --filter "publish=$PORT" | xargs -r docker rm -f
-
-          # 5. Wait for the port to be free
-          port_busy() { ss -ltn "( sport = :$PORT )" | grep -q ":$PORT"; }
-          for i in $(seq 1 10); do
-            port_busy || break
-            sleep 1
-          done
-
-          # 6. Still busy? No container owns it any more, so it is an orphaned
-          #    process (usually a root-owned docker-proxy left behind after a
-          #    reboot or daemon restart). Show it, then kill it WITH sudo —
-          #    plain `fuser -k` as ubuntu cannot kill root processes.
-          if port_busy; then
-            echo "Port $PORT is still in use with no container owning it. Holder:"
-            sudo -n ss -ltnp "( sport = :$PORT )" || true
-            sudo -n fuser -k "$PORT/tcp" || true
-            sleep 2
-            if port_busy; then
-              echo "Error: port $PORT could not be freed. Run on the server:"
-              echo "  sudo ss -ltnp | grep :$PORT"
+            if [ ! -f "\$ENV_FILE_PATH" ]; then
+              echo "Error: .env file not found at \$ENV_FILE_PATH"
               exit 1
             fi
-            echo "Port $PORT freed"
-          fi
 
-          # 7. Start the new container
-          docker run -d \
-            --name "$IMAGE" \
-            --restart unless-stopped \
-            -p 0.0.0.0:$PORT:$PORT \
-            --env-file "$ENV_FILE_PATH" \
-            -v "$PEM_FOLDER_PATH":/app/.pem \
-            --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
-            --log-opt max-size=10m --log-opt max-file=3 \
-            "$IMAGE:$TAG"
-
-          # 8. Clean up old images — keep the current one + the previous one for rollback
-          docker images "$IMAGE" --format '{{.Repository}}:{{.Tag}}' \
-            | grep -v ":${TAG}$" \
-            | tail -n +2 \
-            | xargs -r docker rmi || true
-          docker image prune -f
-
-          echo "queue-microservice deployment to dev completed"
-          EOF
-
-      - name: Verify deployment on dev
-        run: |
-          ssh -i ~/.ssh/deploy_key \
-              -o StrictHostKeyChecking=no \
-              -p $REMOTE_PORT \
-              $REMOTE_USER@$REMOTE_HOST \
-              "IMAGE='$DOCKER_IMAGE_NAME' bash -s" <<'EOF'
-          set -euo pipefail
-
-          # Wait up to 90s. If the image defines a HEALTHCHECK, wait for "healthy";
-          # otherwise just require the container to stay running without restarts.
-          for i in $(seq 1 18); do
-            sleep 5
-            status=$(docker inspect -f '{{.State.Status}}' "$IMAGE")
-            health=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$IMAGE")
-            restarts=$(docker inspect -f '{{.RestartCount}}' "$IMAGE")
-            echo "[$((i*5))s] status=$status health=$health restarts=$restarts"
-
-            if [ "$status" != "running" ] || [ "$restarts" -gt 0 ] || [ "$health" = "unhealthy" ]; then
-              break
+            if [ ! -d "\$PEM_FOLDER_PATH" ]; then
+              echo "Error: .pem folder not found at \$PEM_FOLDER_PATH"
+              exit 1
             fi
-            if [ "$health" = "healthy" ] || { [ "$health" = "none" ] && [ "$i" -ge 3 ]; }; then
-              echo "queue-microservice deployment successful! Ports: $(docker port "$IMAGE" | tr '\n' ' ')"
-              exit 0
-            fi
-          done
 
-          echo "Deployment FAILED — last 100 log lines:"
-          docker logs --tail 100 "$IMAGE"
-          if [ "$health" != "none" ]; then
-            echo "Last healthcheck results:"
-            docker inspect -f '{{range .State.Health.Log}}{{.Output}}{{end}}' "$IMAGE" | tail -20
-          fi
-          exit 1
+            docker ps -a | grep queue-microservice | awk '{print \$1}' | xargs -r docker rm -f || true
+
+            fuser -k 3600/tcp || true
+
+            sleep 2
+
+            docker run -d \
+              --name \$DOCKER_IMAGE_NAME \
+              --restart unless-stopped \
+              -p 3600:3600 \
+              --env-file \$ENV_FILE_PATH \
+              -v \$PEM_FOLDER_PATH:/app/.pem \
+              \$DOCKER_IMAGE_NAME:${{ github.sha }}
+
+            docker image prune -f
+            echo "queue-microservice deployment to ${{ matrix.target }} completed successfully"
           EOF

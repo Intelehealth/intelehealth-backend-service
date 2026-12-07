@@ -1,0 +1,154 @@
+name: Queue Microservice Deploy (demoai)
+
+on:
+  push:
+    branches: [development_master_qms_service]
+    paths:
+      - 'queue-microservice/**'
+      - '.github/workflows/queue-microservice-demoai.yml'   # this workflow's own file (use your real filename)
+  workflow_dispatch: {}
+
+env:
+  DOCKER_IMAGE_NAME: queue-microservice
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve build context
+        run: |
+          if [ -f "./queue-microservice/Dockerfile" ]; then
+            BUILD_CONTEXT="./queue-microservice"
+          elif [ -f "./Dockerfile" ]; then
+            BUILD_CONTEXT="."
+          else
+            echo "::error::No Dockerfile found in ./queue-microservice or repo root on branch '${{ github.ref_name }}'"
+            find . -maxdepth 3 -name Dockerfile -not -path "./.git/*"
+            exit 1
+          fi
+          echo "Using build context: $BUILD_CONTEXT"
+          echo "BUILD_CONTEXT=$BUILD_CONTEXT" >> "$GITHUB_ENV"
+
+      - name: Build Docker image
+        run: |
+          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} "$BUILD_CONTEXT"
+          docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > app-image.tar
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: queue-microservice-image
+          path: app-image.tar
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    name: deploy (demoai)
+    env:
+      REMOTE_PORT: 22
+      REMOTE_HOST: ${{ secrets.DEMOAI_HOST }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}        # change to DEMOAI_USER if demoai uses a different user
+      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }} # change to DEMOAI_SSH_KEY if demoai uses a different key
+      ENV_FILE_PATH: /home/ubuntu/deploy/queue-microservice/.env
+      PEM_FOLDER_PATH: /home/ubuntu/deploy/queue-microservice/.pem
+      # The demoai and staging stacks share this host. These keep the demoai
+      # queue service separate from staging's "ida6-queue-microservice".
+      CONTAINER_NAME: queue-microservice
+      DOCKER_NETWORK: openmrs-demoai_default
+      HOST_PORT: "3600"        # must be free on the host; check with: ss -ltnp 'sport = :3600'
+      CONTAINER_PORT: "3600"
+
+    steps:
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: queue-microservice-image
+
+      - name: Setup SSH
+        run: |
+          if [ -z "$REMOTE_HOST" ]; then
+            echo "::error::DEMOAI_HOST secret is empty or not set"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$REMOTE_PORT" -H "$REMOTE_HOST" >> ~/.ssh/known_hosts
+
+      # Fail before uploading anything if the server isn't ready
+      - name: Pre-flight checks on demoai
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" <<EOF
+            set -e
+            docker network inspect "$DOCKER_NETWORK" >/dev/null 2>&1 \
+              || { echo "Error: network $DOCKER_NETWORK not found"; docker network ls; exit 1; }
+            [ -f "$ENV_FILE_PATH" ]   || { echo "Error: .env not found at $ENV_FILE_PATH"; exit 1; }
+            [ -d "$PEM_FOLDER_PATH" ] || { echo "Error: .pem folder not found at $PEM_FOLDER_PATH"; exit 1; }
+            echo "Network $DOCKER_NETWORK, .env and .pem folder found."
+          EOF
+
+      - name: Upload image
+        run: |
+          REMOTE_TAR="/tmp/app-image-queue-microservice-${{ github.run_id }}.tar"
+          echo "REMOTE_TAR=$REMOTE_TAR" >> "$GITHUB_ENV"
+          scp -i ~/.ssh/deploy_key -P "$REMOTE_PORT" app-image.tar "$REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR"
+
+      - name: Deploy container
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" <<EOF
+            set -e
+            IMAGE="$DOCKER_IMAGE_NAME:${{ github.sha }}"
+
+            docker load -i "$REMOTE_TAR"
+            rm -f "$REMOTE_TAR"
+
+            # Remove ONLY the demoai container (exact name). Staging's
+            # ida6-queue-microservice on this host is never touched.
+            docker stop "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            docker rm   "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            sleep 2
+
+            # Never kill whatever holds the port: other services share this host.
+            if ss -ltnH "sport = :$HOST_PORT" | grep -q .; then
+              echo "Error: port $HOST_PORT is already in use:"
+              ss -ltnp "sport = :$HOST_PORT" || true
+              echo "Set HOST_PORT in the workflow to a free port."
+              exit 1
+            fi
+
+            docker run -d \
+              --name "$CONTAINER_NAME" \
+              --restart unless-stopped \
+              --network "$DOCKER_NETWORK" \
+              -p "$HOST_PORT:$CONTAINER_PORT" \
+              --env-file "$ENV_FILE_PATH" \
+              -v "$PEM_FOLDER_PATH:/app/.pem" \
+              "\$IMAGE"
+
+            # Health check: still running and attached to the network
+            sleep 5
+            if [ "\$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null)" != "true" ]; then
+              echo "Container failed to start. Last logs:"
+              docker logs --tail 50 "$CONTAINER_NAME" || true
+              exit 1
+            fi
+            if ! docker inspect -f '{{json .NetworkSettings.Networks}}' "$CONTAINER_NAME" | grep -q "\"$DOCKER_NETWORK\""; then
+              echo "Error: $CONTAINER_NAME is not attached to $DOCKER_NETWORK"
+              exit 1
+            fi
+
+            docker image prune -f >/dev/null
+            echo "queue-microservice (\$IMAGE) running on demoai: network $DOCKER_NETWORK, port $HOST_PORT"
+          EOF
+
+      - name: Clean up uploaded image on failure
+        if: failure()
+        run: |
+          ssh -i ~/.ssh/deploy_key -p "$REMOTE_PORT" "$REMOTE_USER@$REMOTE_HOST" "rm -f '$REMOTE_TAR'" || true

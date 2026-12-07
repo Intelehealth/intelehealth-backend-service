@@ -1,5 +1,6 @@
 'use strict';
 const axios = require('axios');
+const slackService = require('./slack.service');
 
 /*
  * Model calls run 50-60s+, so this needs headroom above ai-middleware's own
@@ -38,6 +39,7 @@ function client() {
   });
 }
 
+
 /*
  * Forwards the body and returns the response unchanged, so existing frontend
  * parsing keeps working.
@@ -55,4 +57,34 @@ async function ttxv1(body) {
   return forward('/ttxv1', body);
 }
 
-module.exports = { ddx, ttxv1 };
+async function ddxfinal(body) {
+  return forward('/ddxfinal', body);
+}
+
+async function ttxfinal(body) {
+  return forward('/ttxfinal', body);
+}
+
+async function ddxManual(body) {
+  return forward('/ddx/manual', body);
+}
+
+async function ttxManual(body) {
+  return forward('/ttx/manual', body);
+}
+
+async function reportError(path, body) {
+  const data = await forward(path, body);
+  slackService.notifyAiIssueReport(body, data).catch(() => {});
+  return data;
+}
+
+async function ddxError(body) {
+  return reportError('/ddx/error', body);
+}
+
+async function ttxError(body) {
+  return reportError('/ttx/error', body);
+}
+
+module.exports = { ddx, ttxv1, ddxfinal, ttxfinal, ddxManual, ttxManual, ddxError, ttxError };

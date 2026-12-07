@@ -84,4 +84,58 @@ const ttxv1 = async (req, res) => {
   }
 };
 
-module.exports = { ddx, ttxv1 };
+const ddxfinal = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ddxfinal(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ddxfinal', err);
+  }
+};
+
+const ttxfinal = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ttxfinal(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ttxfinal', err);
+  }
+};
+
+const ddxManual = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ddxManual(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ddx/manual', err);
+  }
+};
+
+const ttxManual = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ttxManual(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ttx/manual', err);
+  }
+};
+
+const ddxError = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ddxError(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ddx/error', err);
+  }
+};
+
+const ttxError = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ttxError(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ttx/error', err);
+  }
+};
+
+module.exports = { ddx, ttxv1, ddxfinal, ttxfinal, ddxManual, ttxManual, ddxError, ttxError, respondWithError };

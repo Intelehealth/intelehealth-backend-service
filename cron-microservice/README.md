@@ -238,6 +238,66 @@ environment so they do not all post into the same channel.
 `CRONS_ENABLED=false` remains the simplest way to run the HTTP endpoints on a
 host without scheduling anything there.
 
+## Choosing which crons run
+
+All crons are declared in one list in `src/crons/index.js`. Whether each one runs
+on a host is decided in this order, and the first rule that applies wins:
+
+| # | Setting | Effect |
+| --- | --- | --- |
+| 1 | `CRONS_ENABLED=false` | nothing is scheduled |
+| 2 | `CRONS_DISABLED=a,b` | the named crons are off |
+| 3 | `CRONS_ONLY=a,b` | every cron not named is off |
+| 4 | the cron's own flag | `DAILY_REPORT_CRON_ENABLED` for `daily-operations-report`, `AI_DDX_PIPELINE_ENABLED` for `visit-queue-sync` and `ddx-worker` |
+
+The two lists only ever turn crons off. Naming a cron in `CRONS_ONLY` does not
+switch it on when its own flag is off, so a host cannot start posting to Slack
+or calling the AI middleware just because someone narrowed the list. A cron
+name in either list that does not exist fails start-up, so a typo cannot leave a
+cron running that was meant to be stopped.
+
+Disabled crons are not hidden. Start-up logs every cron as `on` or `off` with
+the reason, `GET /health` lists them with `enabled: false` and `disabledReason`,
+and a manual trigger of a disabled cron returns `409` instead of running it.
+
+Examples:
+
+```
+# Only the DDx pipeline on this host, no daily report
+CRONS_ONLY=visit-queue-sync,ddx-worker
+AI_DDX_PIPELINE_ENABLED=true
+
+# Everything except the DDx worker
+CRONS_DISABLED=ddx-worker
+```
+
+## Telling the portal a DDx is ready
+
+After the DDx worker marks a visit `done`, or `failed` on its last attempt, it calls the portal's `POST /api/ai-ddx/notify` so an open visit page loads the result over its socket instead of polling. Set both keys, with the token matching the portal's `AI_DDX_NOTIFY_TOKEN`:
+
+```
+AI_DDX_NOTIFY_URL=http://<portal-host>:3004/api/ai-ddx/notify
+AI_DDX_NOTIFY_TOKEN=<shared secret>
+```
+
+With either unset the worker skips notifying. A failed notify is logged and never fails the job: the result is already stored, and the page still gets it on reload.
+
+## JSON visit summary casehistory
+
+The mobile app can save a structured summary as an obs on the `ADULTINITIAL` encounter: concept `JSON Format Visit Summary` (uuid `1f770363-262e-4d01-b1df-3eb164d575ef`), whose value is a JSON string shaped `{"extraction": {...}}`. The DDx worker can send that summary, instead of the legacy text, as `casehistory` (a JSON string, `JSON.stringify` of the parsed object, since the AI middleware types `casehistory` as a string) to the AI middleware `/ddx`. The same path serves the doctor's retry, because retry re-queues the visit.
+
+Published AI LLM flags (read through the cached `getPublishedAiLlmFlags`):
+
+| Key | Role |
+|---|---|
+| `json_format_visit_summary` | parent flag |
+| `json_format_visit_summary_ddx` | child flag for DDx |
+| `json_format_visit_summary_ttx` | child flag for TTx (not read by this service) |
+
+The JSON object is sent only when the parent and the DDx child are both `true` and the visit has a non-voided `JSON Format Visit Summary` obs whose value parses to a non-null object. Anything else sends the legacy text unchanged: flag off, obs missing, or malformed JSON (the last logs one warning naming the visit). Each run logs which form was used and why. The obs is matched by concept uuid, falling back to the concept name.
+
+The stored `request_payload` is always a string (the same JSON string sent as `casehistory`, stored as-is) and `payload_hash` hashes that string. Flipping the flags changes the payload, so the hash differs and the visit is recomputed. Seeder: `configuration-microservice/src/seeders/20261124120000-mst-ai-llm-json-format-visit-summary-ddx-ttx.ts` (both children default off).
+
 ## Timezones across hosts
 
 `CRON_TIMEZONE` is the single source of truth for *when a day starts*. It drives
@@ -324,3 +384,32 @@ and S3 numbers that had been collected successfully.
 The service exits on start-up if MySQL is unreachable rather than serving a
 degraded process. Deploys run with `--restart unless-stopped`, so a container
 that starts before the database simply retries until it connects.
+
+## Manually triggering a run
+
+For testing without waiting for the schedule or SSHing in to run the CLI script,
+the service exposes:
+
+```
+POST /internal/crons/daily-operations-report/run
+POST /internal/crons/daily-operations-report/run?force=true
+```
+
+Requires `x-cron-trigger-token: <CRON_TRIGGER_TOKEN>` (or `Authorization: Bearer
+<token>`). This route has real side effects - every database, S3 and GA4 - and
+can post to Slack, so it fails closed: with no `CRON_TRIGGER_TOKEN` configured
+the route returns `404` as if it did not exist, rather than defaulting open.
+
+It reuses the same guarded execution the schedule fires, so a manual run can never
+overlap a scheduled one:
+
+| response | meaning |
+| --- | --- |
+| `200` | ran, body is the report row |
+| `409` | a run for this cron is already in progress, or the cron is disabled on this host |
+| `404` | unknown cron name, or the route is disabled (no token configured) |
+| `401` | wrong or missing token |
+| `500` | the run threw; `error` in the body has the message |
+
+`force=true` matches `npm run cron:daily-report -- --force`: it re-runs a report
+already marked `completed` for today, useful for testing after a config change.

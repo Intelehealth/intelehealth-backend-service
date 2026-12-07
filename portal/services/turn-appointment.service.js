@@ -11,12 +11,14 @@ const axios = require("axios");
 const { MESSAGE } = require("../constants/messages");
 const { logStream } = require("../logger/index");
 const Constant = require("../constants/constant");
+const { withDoctorPrefix } = require("../handlers/helper");
 
 module.exports = (function () {
   const DATE_FORMAT = "DD/MM/YYYY";
   const TIME_FORMAT = "LT";
   const FILTER_TIME_DATE_FORMAT = "DD/MM/YYYY HH:mm:ss";
-  // Slots are IST-based. 
+
+  // Slots are IST-based.
   const APP_UTC_OFFSET = "+05:30";
   // A slot's absolute start time, anchored to IST.
   const slotMoment = (slotDate, slotTime) =>
@@ -55,7 +57,19 @@ module.exports = (function () {
 
   const getMonthSlots = ({ schedule, days, SLOT_DURATION,SLOT_GAP,SLOT_DURATION_UNIT }) => {
     let dates = [];
-    const slots = schedule.slotSchedule.filter((s) => s.startTime && s.endTime);
+    // slotSchedule is a JSON column; with raw:true MySQL/MariaDB may return it
+    // as a string (or null), so normalise it to an array first.
+    let slotSchedule = schedule.slotSchedule;
+    if (typeof slotSchedule === "string") {
+      try {
+        slotSchedule = JSON.parse(slotSchedule);
+      } catch (e) {
+        logStream("error", `Invalid slotSchedule JSON for userUuid=${schedule.userUuid}`);
+        slotSchedule = [];
+      }
+    }
+    if (!Array.isArray(slotSchedule)) return dates;
+    const slots = slotSchedule.filter((s) => s && s.startTime && s.endTime);
     const slotDays = slots
       .map((s) => moment(s.date).get("date"))
       .sort((a, b) => a - b);
@@ -151,16 +165,18 @@ module.exports = (function () {
       raw: true,
     });
 
-    appointments.forEach((apnmt) => {
-      const idx = dates.findIndex(
-        (d) =>
-          d.userUuid === apnmt.userUuid &&
-          d.slotTime === apnmt.slotTime &&
-          d.slotDate === apnmt.slotDate &&
-          d.slotDay === apnmt.slotDay
-      );
-      if (idx !== -1) dates.splice(idx, 1);
-    });
+    // Drop every copy of a booked slot: overlapping or duplicate schedule rows can
+    // generate the same doctor/time more than once, and removing just one left it open.
+    dates = dates.filter(
+      (d) =>
+        !appointments.some(
+          (apnmt) =>
+            d.userUuid === apnmt.userUuid &&
+            d.slotTime === apnmt.slotTime &&
+            d.slotDate === apnmt.slotDate &&
+            d.slotDay === apnmt.slotDay
+        )
+    );
 
     const now = moment();
     const openSlots = [];
@@ -191,7 +207,7 @@ module.exports = (function () {
       dates.map((s) => ({
         id: `${s.slotTime}|${s.userUuid}`,
         title: s.slotTime,
-        description: s.drName,
+        description: withDoctorPrefix(s.drName),
       }))
     );
 
@@ -214,38 +230,43 @@ module.exports = (function () {
   };
 
   const buildCallLink = async (appointment) => {
+    //console.log("[buildCallLink] appointment:", appointment);
     const base = (process.env.WEBRTC_API_URL || "").replace(/\/+$/, "");
     if (!base) {
-      logStream("error", "WEBRTC_API_URL not set — cannot build call link");
+      console.log("[buildCallLink] WEBRTC_API_URL not set — cannot build call link");
       return null;
     }
-    if (!appointment.patientId) return null;
+    if (!appointment.patientId) {
+      console.log("[buildCallLink] no patientId on appointment — cannot build call link");
+      return null;
+    }
 
     const tail = Number(process.env.TURN_CALL_LINK_OPEN_AFTER_MINUTES) || 120;
     const minsUntilSlot = moment(appointment.slotJsDate).diff(moment(), "minutes");
     const ttlMinutes = Math.max(60, minsUntilSlot + tail);
 
+    const requestBody = {
+      visitUuid: appointment.visitUuid,
+      roomId: appointment.patientId,
+      doctorName: withDoctorPrefix(appointment.drName),
+      patientName: appointment.patientName,
+      ttlMinutes,
+    };
+     console.log(`[buildCallLink] POST ${base}/magic-link`, requestBody);
+
     try {
-      const { data } = await axios.post(
-        `${base}/magic-link`,
-        {
-          visitUuid: appointment.visitUuid,
-          roomId: appointment.patientId,
-          doctorName: appointment.drName,
-          patientName: appointment.patientName,
-          ttlMinutes,
-        },
-        { timeout: 15000 }
-      );
+      const { data } = await axios.post(`${base}/magic-link`, requestBody, { timeout: 15000 });
+      console.log("[buildCallLink] response:", data);
       if (!data || !data.success || !data.url) {
-        logStream("error", `magic-link returned no url: ${JSON.stringify(data)}`);
+        console.log("[buildCallLink] no url in response");
         return null;
       }
       return { url: data.url, magicToken: data.magicToken };
     } catch (err) {
-      logStream(
-        "error",
-        `magic-link call failed: ${err.response ? JSON.stringify(err.response.data) : err.message}`
+      console.log(
+        "[buildCallLink] request failed:",
+        err.response?.status,
+        err.response ? err.response.data : err.message
       );
       return null;
     }
@@ -302,7 +323,7 @@ module.exports = (function () {
       logStream("debug", "Visit already booked — returning existing", "Book Appointment");
       return {
         alreadyBooked: true,
-        data: existing,
+        data: { ...existing, drName: withDoctorPrefix(existing.drName) },
         joinUrl: link ? link.url : null,
         magicToken: link ? link.magicToken : null,
       };
@@ -323,6 +344,19 @@ module.exports = (function () {
     if (!stillOpen) {
       throw new Error(
         MESSAGE.APPOINTMENT.APPOINTMENT_NOT_AVAILABLE_ITS_ALREADY_BOOKED
+      );
+    }
+
+    // Check the bookings table directly too, so a doctor never gets two patients in one slot
+    // whatever the schedule rows look like.
+    const doctorBooked = await Appointment.findOne({
+      where: { userUuid, slotDate, slotTime, status: Constant.BOOKED },
+      raw: true,
+    });
+    if (doctorBooked) {
+      logStream("error", `Doctor ${userUuid} already booked at ${slotDate} ${slotTime} (appointment ${doctorBooked.id})`);
+      throw new Error(
+        MESSAGE.APPOINTMENT.ANOTHER_APPOINTMENT_HAS_ALREADY_BEEN_BOOKED_FOR_THIS_TIME_SLOT
       );
     }
 
@@ -358,7 +392,7 @@ module.exports = (function () {
     logStream("debug", "Success", "Book Appointment");
     return {
       alreadyBooked: false,
-      data: appointment,
+      data: { ...appointment, drName: withDoctorPrefix(appointment.drName) },
       joinUrl: link ? link.url : null,
       magicToken: link ? link.magicToken : null,
     };

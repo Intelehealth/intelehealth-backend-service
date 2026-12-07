@@ -1,29 +1,3 @@
-# Auth Gateway Deploy
-#
-# Builds the auth-gateway Docker image once and deploys it to one or more remote hosts.
-#
-# Triggers:
-#   - push to development_master (auth-gateway/** changes) -> deploys to ALL hosts
-#   - workflow_dispatch (manual) -> deploys to selected hosts via checkboxes
-#
-# Jobs:
-#   1. prepare-matrix  Decides which environments to deploy, computes needed archs + migrations
-#   2. build           Builds the amd64 image natively and uploads it as an artifact
-#   3. build-arm64     Builds the arm64 image natively and uploads it as an artifact
-#   4. deploy          Matrix job - downloads the matching-arch artifact and deploys to each host
-#
-# Required secrets:
-#   DEV_HOST, TURN_HOST    SSH hostnames/IPs
-#   DEV_USER               SSH username
-#   DEV_SSH_KEY            SSH private key
-#
-# Architecture mapping (hardcoded): each environment maps to a target arch so we build ONLY
-# what's needed, natively, on the matching runner (no QEMU). Update `arch_of` in prepare-matrix
-# and the artifact name in deploy when adding/changing a host.
-#
-# To add a new host: add a secret for the hostname, map it in the deploy job env block,
-# add a case in "Resolve host", add a boolean input, and add it to the push matrix.
-
 name: Auth Gateway Deploy
 
 on:
@@ -33,7 +7,6 @@ on:
         description: 'Deploy to DEV host'
         type: boolean
         default: true
-     
       deploy_ttxai:
         description: 'Deploy to TTXAI host'
         type: boolean
@@ -50,10 +23,19 @@ on:
         description: 'Deploy to PATHQA host'
         type: boolean
         default: false
+      deploy_demoai:
+        description: 'Deploy to DEMOAI host'
+        type: boolean
+        default: false
+      deploy_nasstaging:
+        description: 'Deploy to NASSTAGING host'
+        type: boolean
+        default: false
   push:
-    branches: [development_master]
+    branches: [development_master, staging_master, nas_production_master]
     paths:
       - 'auth-gateway/**'
+      - '.github/workflows/auth-gateway-deploy.yml'
 
 env:
   DOCKER_IMAGE_NAME: auth-gateway
@@ -91,32 +73,43 @@ jobs:
           arch_of() {
             case "$1" in
               pathqa) echo "arm64" ;;
+              nasprod) echo "amd64" ;;
               *)      echo "amd64" ;;
             esac
           }
           includes='[]'
           if [ "${{ github.event_name }}" == "push" ]; then
-            for env in dev turn ttxai testturn pathqa; do
+            if [ "${{ github.ref }}" == "refs/heads/nas_production_master" ]; then
+              push_envs="nasprod"
+            elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
+              push_envs="nasstaging pathqa"
+            else
+              push_envs="dev turn ttxai testturn demoai"
+            fi
+            for env in $push_envs; do
               includes=$(echo "$includes" | jq -c --arg env "$env" --arg arch "$(arch_of "$env")" '. += [{"environment":$env,"arch":$arch}]')
             done
           else
             if [ "${{ inputs.deploy_dev }}" == "true" ]; then
               includes=$(echo "$includes" | jq -c --arg arch "$(arch_of dev)" '. += [{"environment":"dev","arch":$arch}]')
             fi
-          
             if [ "${{ inputs.deploy_ttxai }}" == "true" ]; then
               includes=$(echo "$includes" | jq -c --arg arch "$(arch_of ttxai)" '. += [{"environment":"ttxai","arch":$arch}]')
-
-              fi
+            fi
             if [ "${{ inputs.deploy_turn }}" == "true" ]; then
               includes=$(echo "$includes" | jq -c --arg arch "$(arch_of turn)" '. += [{"environment":"turn","arch":$arch}]')
-            fi
             fi
             if [ "${{ inputs.deploy_testturn }}" == "true" ]; then
               includes=$(echo "$includes" | jq -c --arg arch "$(arch_of testturn)" '. += [{"environment":"testturn","arch":$arch}]')
             fi
             if [ "${{ inputs.deploy_pathqa }}" == "true" ]; then
               includes=$(echo "$includes" | jq -c --arg arch "$(arch_of pathqa)" '. += [{"environment":"pathqa","arch":$arch}]')
+            fi
+            if [ "${{ inputs.deploy_demoai }}" == "true" ]; then
+              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of demoai)" '. += [{"environment":"demoai","arch":$arch}]')
+            fi
+            if [ "${{ inputs.deploy_nasstaging }}" == "true" ]; then
+              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of nasstaging)" '. += [{"environment":"nasstaging","arch":$arch}]')
             fi
           fi
           archs=$(echo "$includes" | jq -r '.[].arch' | sort -u | paste -sd, -)
@@ -170,20 +163,27 @@ jobs:
 
   deploy:
     needs: [prepare-matrix, build, build-arm64]
+    if: |
+      always() &&
+      needs.prepare-matrix.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     runs-on: ubuntu-latest
     strategy:
       matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
-      fail-fast: false  # a failure on one host should not cancel the other
+      fail-fast: false
     env:
       REMOTE_PORT: 22
       ENV_FILE_PATH: /home/ubuntu/deploy/auth-gateway/.env
       PEM_FOLDER_PATH: /home/ubuntu/deploy/auth-gateway/.pem
-      # All host secrets mapped upfront - dynamic secret refs aren't supported in GitHub Actions
       DEV_HOST: ${{ secrets.DEV_HOST }}
       TURN_HOST: ${{ secrets.TURN_HOST }}
       TTXAI_HOST: ${{ secrets.TTXAI_HOST }}
       TESTTURN_HOST: ${{ secrets.TESTTURN_HOST }}
       PATHQA_HOST: ${{ secrets.PATHQA_HOST }}
+      DEMOAI_HOST: ${{ secrets.DEMOAI_HOST }}
+      NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
+      NASPROD_HOST: ${{ secrets.NASPROD_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
     steps:
@@ -195,6 +195,9 @@ jobs:
             testturn) echo "REMOTE_HOST=$TESTTURN_HOST" >> $GITHUB_ENV ;;
             turn) echo "REMOTE_HOST=$TURN_HOST" >> $GITHUB_ENV ;;
             pathqa) echo "REMOTE_HOST=$PATHQA_HOST" >> $GITHUB_ENV ;;
+            demoai) echo "REMOTE_HOST=$DEMOAI_HOST" >> $GITHUB_ENV ;;
+            nasstaging) echo "REMOTE_HOST=$NASSTAGING_HOST" >> $GITHUB_ENV ;;
+            nasprod) echo "REMOTE_HOST=$NASPROD_HOST" >> $GITHUB_ENV ;;
             *)    echo "Unknown environment: ${{ matrix.environment }}"; exit 1 ;;
           esac
 
@@ -249,7 +252,7 @@ jobs:
             docker run -d \
               --name \$DOCKER_IMAGE_NAME \
               --restart unless-stopped \
-              -p 3030:3030 \
+              -p 0.0.0.0:3030:3030 \
               --env-file \$ENV_FILE_PATH \
               -v \$PEM_FOLDER_PATH:/app/.pem \
               --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
@@ -258,16 +261,3 @@ jobs:
             docker image prune -f
             echo "Auth-gateway deployment to ${{ matrix.environment }} completed successfully"
           EOF
-
-#      - name: Run migrations on ${{ matrix.environment }} host
-#        if: needs.prepare-matrix.outputs.migrations_changed == 'true'
-#        run: |
-#          mkdir -p ~/.ssh
-#          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
-#          chmod 600 ~/.ssh/deploy_key
-#
-#          ssh -i ~/.ssh/deploy_key \
-#              -o StrictHostKeyChecking=no \
-#              -p $REMOTE_PORT \
-#              $REMOTE_USER@$REMOTE_HOST \
-#              "docker exec ${{ env.DOCKER_IMAGE_NAME }} npm run migrate"
