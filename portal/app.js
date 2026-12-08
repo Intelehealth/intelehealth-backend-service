@@ -33,6 +33,10 @@ app.use(bodyParser.text());
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, "public")));
 
+app.get("/health", (req, res) => {
+  res.status(200).json({ status: "ok" });
+});
+
 app.use("/api", indexRouter);
 app.use("/notification", pushRouter);
 
