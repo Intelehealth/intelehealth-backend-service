@@ -78,3 +78,73 @@ test('hash of an object equals the hash of its JSON string and is stable', () =>
   assert.equal(hashPayload(summary), hashPayload(JSON.stringify(summary)));
   assert.equal(hashPayload(summary), hashPayload({ ...summary }));
 });
+
+const { englishText } = require('../crons/services/ddx-payload.service');
+
+const sectionRow = (name, value) => ({
+  value_text: value,
+  value_numeric: null,
+  encounter_type_name: 'ADULTINITIAL',
+  concept: { uuid: `c-${name}`, names: [{ name, locale_preferred: 1, concept_name_type: 'FULLY_SPECIFIED' }] },
+});
+
+const bilingual = (en, mr) => JSON.stringify({ en, 'l-mr': mr });
+
+const sectionVisit = (rows) => ({ uuid: 'visit-1', person: { gender: 'M', birthdate: '2006-01-01' }, obsRows: rows });
+
+test('bilingual sections send only the English text', () => {
+  const history = buildCaseHistory(
+    sectionVisit([
+      sectionRow('CURRENT COMPLAINT', bilingual('<b>Leg Pain</b>:<br/>• Duration - 2 Days.\n', 'पाय वेदना')),
+      sectionRow('PHYSICAL EXAMINATION', bilingual('• Eyes: no jaundice seen.', 'डोळे')),
+      sectionRow('FAMILY HISTORY', bilingual('• None.\n', 'नाही')),
+      sectionRow('MEDICAL HISTORY', bilingual('• Allergies - No known allergies.', 'एलर्जी')),
+    ])
+  );
+  assert.match(history, /Chief_complaint: \*\*Leg Pain\*\*:\n• Duration - 2 Days\./);
+  assert.match(history, /Physical_examination: • Eyes: no jaundice seen\./);
+  assert.match(history, /Family_history: • None\./);
+  assert.match(history, /Medical_history: • Allergies - No known allergies\./);
+  assert.doesNotMatch(history, /"en"|l-mr|[ऀ-ॿ]/);
+});
+
+test('englishText handles falsy and non string values', () => {
+  assert.equal(englishText(null), '');
+  assert.equal(englishText(undefined), '');
+  assert.equal(englishText(''), '');
+  assert.equal(englishText('   '), '');
+  assert.equal(englishText(0), '0');
+  assert.equal(englishText(37.5), '37.5');
+  assert.equal(englishText(false), 'false');
+  assert.equal(englishText({ en: 'fever' }), 'fever');
+});
+
+test('englishText leaves plain text unchanged', () => {
+  assert.equal(englishText('fever for 2 days'), 'fever for 2 days');
+});
+
+test('englishText parses JSON holding raw newlines', () => {
+  assert.equal(englishText('{"en":"line one\nline two\t.","l-mr":"ओळ\nदोन"}'), 'line one\nline two\t.');
+});
+
+test('englishText returns unparseable text unchanged', () => {
+  assert.equal(englishText('{not json at all'), '{not json at all');
+});
+
+test('englishText falls back to another language when en is unusable', () => {
+  assert.equal(englishText(JSON.stringify({ en: '', 'l-mr': 'ताप' })), 'ताप');
+  assert.equal(englishText(JSON.stringify({ en: null, 'l-mr': 'ताप' })), 'ताप');
+  assert.equal(englishText(JSON.stringify({ 'l-mr': 'ताप' })), 'ताप');
+  assert.equal(englishText(JSON.stringify({ en: 5, 'l-mr': 'ताप' })), 'ताप');
+});
+
+test('englishText returns empty when no language has text', () => {
+  assert.equal(englishText('{}'), '');
+  assert.equal(englishText(JSON.stringify({ en: '', 'l-mr': '  ' })), '');
+});
+
+test('missing section rows and null values build empty sections', () => {
+  const history = buildCaseHistory(sectionVisit([sectionRow('CURRENT COMPLAINT', null)]));
+  assert.match(history, /Chief_complaint: \n/);
+  assert.match(history, /Medical_history: \n/);
+});
