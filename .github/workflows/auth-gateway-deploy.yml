@@ -80,7 +80,7 @@ jobs:
             elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
               push_envs="nasstaging pathqa"
             else
-              push_envs="dev ttxai testturn demoai"
+              push_envs="dev ttxai testturn pathqa demoai"
             fi
             for env in $push_envs; do
               includes=$(echo "$includes" | jq -c --arg env "$env" --arg arch "$(arch_of "$env")" '. += [{"environment":$env,"arch":$arch}]')

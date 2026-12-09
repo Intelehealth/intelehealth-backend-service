@@ -90,7 +90,7 @@ jobs:
             elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
               push_envs="nasstaging pathqa"
             else
-              push_envs="dev testturn ttxai demoai"
+              push_envs="dev testturn ttxai pathqa demoai"
             fi
             for env in $push_envs; do
               arch_var="${env}_arch"
