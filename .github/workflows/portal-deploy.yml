@@ -32,10 +32,6 @@ on:
         description: 'Deploy to TTXAI host'
         type: boolean
         default: false
-      deploy_turn:
-        description: 'Deploy to TURN host'
-        type: boolean
-        default: false
       deploy_testturn:
         description: 'Deploy to TESTTURN host'
         type: boolean
@@ -83,7 +79,6 @@ jobs:
           dev_arch=amd64
           ttxai_arch=amd64
           testturn_arch=amd64
-          turn_arch=amd64
           demoai_arch=amd64
           pathqa_arch=arm64
           nasstaging_arch=amd64
@@ -96,7 +91,7 @@ jobs:
             elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
               push_envs="nasstaging pathqa"
             else
-              push_envs="dev turn ttxai testturn demoai"
+              push_envs="dev ttxai testturn demoai"
             fi
             for env in $push_envs; do
               arch_var="${env}_arch"
@@ -108,12 +103,11 @@ jobs:
             # variable - indirect expansion (${!...}) fails on the dots, so
             # each input is expanded literally via the case below.
             includes='[]'
-            for env in dev turn ttxai testturn pathqa demoai nasstaging; do
+            for env in dev ttxai testturn pathqa demoai nasstaging; do
               case "$env" in
                 dev)      selected="${{ inputs.deploy_dev }}" ;;
                 ttxai)    selected="${{ inputs.deploy_ttxai }}" ;;
                 testturn) selected="${{ inputs.deploy_testturn }}" ;;
-                turn)     selected="${{ inputs.deploy_turn }}" ;;
                 pathqa)   selected="${{ inputs.deploy_pathqa }}" ;;
                 demoai)   selected="${{ inputs.deploy_demoai }}" ;;
                 nasstaging) selected="${{ inputs.deploy_nasstaging }}" ;;
@@ -185,7 +179,6 @@ jobs:
       TTXAI_HOST: ${{ secrets.TTXAI_HOST }}
       DEMOAI_HOST: ${{ secrets.DEMOAI_HOST }}
       TESTTURN_HOST: ${{ secrets.TESTTURN_HOST }}
-      TURN_HOST: ${{ secrets.TURN_HOST }}
       PATHQA_HOST: ${{ secrets.PATHQA_HOST }}
       NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
       NASPROD_HOST: ${{ secrets.NASPROD_HOST }}
@@ -198,7 +191,6 @@ jobs:
             dev)      host="$DEV_HOST" ;;
             ttxai)    host="$TTXAI_HOST" ;;
             testturn) host="$TESTTURN_HOST" ;;
-            turn)     host="$TURN_HOST" ;;
             pathqa)   host="$PATHQA_HOST" ;;
             demoai)   host="$DEMOAI_HOST" ;;
             nasstaging) host="$NASSTAGING_HOST" ;;
