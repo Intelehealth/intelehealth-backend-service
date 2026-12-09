@@ -153,7 +153,41 @@ async function liveObs(uuid) {
   }
 }
 
-async function upsertNote({ patientUuid, encounterUuid, value, obsUuid }) {
+const NOTE_PREFIX = 'AI generated summary:';
+
+function noteText(value) {
+  let text = '';
+  if (typeof value === 'string') {
+    text = value;
+  } else if (value !== null && value !== undefined) {
+    logStream('error', `VoiceDoc note value was ${Array.isArray(value) ? 'array' : typeof value}, expected string`, 'VoiceDoc');
+    if (typeof value === 'object') {
+      try {
+        text = JSON.stringify(value);
+      } catch {
+        text = '';
+      }
+    } else {
+      text = String(value);
+    }
+  }
+  text = text.trim();
+  if (!text) {
+    return '';
+  }
+  if (text.startsWith(NOTE_PREFIX)) {
+    const rest = text.slice(NOTE_PREFIX.length).trim();
+    return rest ? `${NOTE_PREFIX}\n${rest}` : '';
+  }
+  return `${NOTE_PREFIX}\n${text}`;
+}
+
+async function upsertNote({ patientUuid, encounterUuid, value: rawValue, obsUuid }) {
+  const value = noteText(rawValue);
+  if (!value) {
+    logStream('error', `VoiceDoc note skipped for encounter ${encounterUuid}: empty summary`, 'VoiceDoc');
+    return { uuid: obsUuid || null, updated: false, skipped: true };
+  }
   if (obsUuid && await liveObs(obsUuid)) {
     const updated = await post(`/obs/${encodeURIComponent(obsUuid)}`, { value });
     return { uuid: (updated && updated.uuid) || obsUuid, updated: true };
@@ -194,5 +228,7 @@ module.exports = {
   personName,
   resolveNames,
   findVisitNoteEncounter,
+  NOTE_PREFIX,
+  noteText,
   upsertNote,
 };

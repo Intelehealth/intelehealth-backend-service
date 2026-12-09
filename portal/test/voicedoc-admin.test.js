@@ -38,11 +38,12 @@ describe('flag normalisation', () => {
       record_transcribe_mobile: false,
       feed_ai_ddx: true,
       autofill_doctor_notes: false,
+      shadow_mode: false,
     });
   });
 
   test('missing or malformed config parses to all false', () => {
-    const off = { section: false, record_transcribe_webapp: false, record_transcribe_mobile: false, feed_ai_ddx: false, autofill_doctor_notes: false };
+    const off = { section: false, record_transcribe_webapp: false, record_transcribe_mobile: false, feed_ai_ddx: false, autofill_doctor_notes: false, shadow_mode: false };
     assert.deepEqual(flags.parseFlags({}), off);
     assert.deepEqual(flags.parseFlags(published(true, '{not json')), { ...off, section: true });
     assert.deepEqual(flags.parseFlags(null), off);
