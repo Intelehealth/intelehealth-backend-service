@@ -422,14 +422,14 @@ describe('voicedoc.service', () => {
     assert.equal(body.concept, '162169AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA');
     assert.equal(body.person, 'patient-1');
     assert.equal(body.encounter, 'enc-1');
-    assert.equal(body.value, first.visit_summary);
+    assert.equal(body.value, `AI generated summary:\n${first.visit_summary}`);
 
     const second = await finished();
     assert.equal(second.visit_summary_response.visits_found, 2);
     assert.equal(second.note_status, 'updated');
     const update = calls.filter((c) => c[0] === 'POST')[1];
     assert.equal(update[1], '/openmrs/ws/rest/v1/obs/obs-1');
-    assert.deepEqual(update[2], { value: second.visit_summary });
+    assert.deepEqual(update[2], { value: `AI generated summary:\n${second.visit_summary}` });
     assert.equal(second.note_obs_uuid, 'obs-2');
 
     obsState['obs-2'] = 'voided';
