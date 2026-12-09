@@ -45,10 +45,6 @@ on:
         description: 'Deploy to TESTTURN host'
         type: boolean
         default: false
-      deploy_turn:
-        description: 'Deploy to TURN host'
-        type: boolean
-        default: false
       deploy_demoai:
         description: 'Deploy to DEMOAI host'
         type: boolean
@@ -82,7 +78,6 @@ jobs:
           ttxai_arch=amd64
           testturn_arch=amd64
           pathqa_arch=arm64
-          turn_arch=amd64
           demoai_arch=amd64
           nasstaging_arch=amd64
           nasprod_arch=amd64
@@ -95,7 +90,7 @@ jobs:
             elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
               push_envs="nasstaging"
             else
-              push_envs="dev testturn ttxai pathqa turn demoai"
+              push_envs="dev testturn ttxai pathqa demoai"
             fi
             for env in $push_envs; do
               arch_var="${env}_arch"
@@ -107,13 +102,12 @@ jobs:
             # variable - indirect expansion (${!...}) fails on the dots, so
             # each input is expanded literally via the case below.
             includes='[]'
-            for env in dev ttxai pathqa testturn turn demoai nasstaging; do
+            for env in dev ttxai pathqa testturn demoai nasstaging; do
               case "$env" in
                 dev)      selected="${{ inputs.deploy_dev }}" ;;
                 ttxai)    selected="${{ inputs.deploy_ttxai }}" ;;
                 pathqa)   selected="${{ inputs.deploy_pathqa }}" ;;
                 testturn) selected="${{ inputs.deploy_testturn }}" ;;
-                turn)     selected="${{ inputs.deploy_turn }}" ;;
                 demoai)   selected="${{ inputs.deploy_demoai }}" ;;
                 nasstaging) selected="${{ inputs.deploy_nasstaging }}" ;;
               esac
@@ -204,7 +198,6 @@ jobs:
       TTXAI_HOST: ${{ secrets.TTXAI_HOST }}
       PATHQA_HOST: ${{ secrets.PATHQA_HOST }}
       TESTTURN_HOST: ${{ secrets.TESTTURN_HOST }}
-      TURN_HOST: ${{ secrets.TURN_HOST }}
       DEMOAI_HOST: ${{ secrets.DEMOAI_HOST }}
       NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
@@ -217,7 +210,6 @@ jobs:
             ttxai)    echo "REMOTE_HOST=$TTXAI_HOST" >> $GITHUB_ENV ;;
             pathqa)   echo "REMOTE_HOST=$PATHQA_HOST" >> $GITHUB_ENV ;;
             testturn) echo "REMOTE_HOST=$TESTTURN_HOST" >> $GITHUB_ENV ;;
-            turn)     echo "REMOTE_HOST=$TURN_HOST" >> $GITHUB_ENV ;;
             demoai)   echo "REMOTE_HOST=$DEMOAI_HOST" >> $GITHUB_ENV ;;
             nasstaging) echo "REMOTE_HOST=$NASSTAGING_HOST" >> $GITHUB_ENV ;;
             nasprod) echo "REMOTE_HOST=$NASPROD_HOST" >> $GITHUB_ENV ;;
