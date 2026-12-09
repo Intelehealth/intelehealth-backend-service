@@ -88,7 +88,7 @@ jobs:
             if [ "${{ github.ref }}" == "refs/heads/nas_production_master" ]; then
               push_envs="nasprod"
             elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
-              push_envs="nasstaging"
+              push_envs="nasstaging pathqa"
             else
               push_envs="dev testturn ttxai pathqa demoai"
             fi
@@ -200,6 +200,7 @@ jobs:
       TESTTURN_HOST: ${{ secrets.TESTTURN_HOST }}
       DEMOAI_HOST: ${{ secrets.DEMOAI_HOST }}
       NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
+      NASPROD_HOST: ${{ secrets.NASPROD_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
     steps:
