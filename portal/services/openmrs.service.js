@@ -295,7 +295,10 @@ module.exports = (function () {
   ) => {
     try {
       logStream('debug','Openmrs Service', 'Get Visits By Type');
-      let offset = limit * (Number(page) - 1);
+      // Query-string values arrive as strings; Sequelize would emit LIMIT '25' (SQL syntax error).
+      limit = Number(limit) > 0 ? Number(limit) : 25;
+      page = Number(page) > 0 ? Number(page) : 1;
+      let offset = limit * (page - 1);
       let visits = [];
       const resp = {};
 

@@ -9,6 +9,14 @@ const IS_TURN_SERVER = () => process.env.IS_TURN_SERVER === "true";
 const statusEncounterTypes = () => (IS_TURN_SERVER() ? "1,6,9,14,15" : "1,6,9,12,14,15");
 const completedEncounterTypes = () => (IS_TURN_SERVER() ? "14" : "12, 14");
 
+// Priority is "sticky": a visit flagged Priority (encounter type 15) stays Priority even when a
+// later Vitals / Adult Initial encounter (1, 6) is saved, until the doctor starts the visit note (9).
+// Requires lastPriorityEnc / lastNoteEnc to be selected next to max(encounter_id) in the inner query.
+const priorityAggregatesSql = `
+                max(case when encounter_type = 15 then encounter_id else 0 end) as lastPriorityEnc,
+                max(case when encounter_type = 9 then encounter_id else 0 end) as lastNoteEnc`;
+const stickyPriorityCaseSql = `when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"`;
+
 module.exports = (function () {
     this.getVisitCountQuery = ({ speciality = "General Physician" }) => {
         return `select count(t1.visit_id) as Total,
@@ -212,6 +220,7 @@ module.exports = (function () {
             ) then "Awaiting Consult"
             when (encounter_type = 9) then "Visit In Progress"
             when (encounter_type) = 15 then "Priority"
+            ${stickyPriorityCaseSql}
             when (
                 (
                     encounter_type = 1
@@ -246,7 +255,7 @@ module.exports = (function () {
                       when (v.date_stopped is not null) then 1
                       else 0
                   end
-              ) as ended,
+              ) as ended,${priorityAggregatesSql},
                 (
                     select va2.value_reference from visit_attribute va2
                     where va2.visit_id = v.visit_id and va2.voided = 0
@@ -302,6 +311,7 @@ module.exports = (function () {
             ) then "Completed Visit"
             when (encounter_type = 9) then "Visit In Progress"
             when (encounter_type) = 15 then "Priority"
+            ${stickyPriorityCaseSql}
             when (
                 (
                     encounter_type = 1
@@ -335,7 +345,7 @@ module.exports = (function () {
                       when (v.date_stopped is not null) then 1
                       else 0
                   end
-              ) as ended
+              ) as ended,${priorityAggregatesSql}
             from
                 visit v
                 LEFT JOIN encounter e on e.visit_id = v.visit_id and (e.encounter_type IN (${statusEncounterTypes()}))
