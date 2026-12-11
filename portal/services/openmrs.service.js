@@ -30,6 +30,19 @@ const Constant = require("../constants/constant");
 const Op = Sequelize.Op;
 const { matchesEffectiveSpeciality } = require("../handlers/namcoRouting");
 
+/**
+ * Normalise paging values coming from the query string (always strings).
+ * Returns whole numbers, caps limit BEFORE computing the offset so pages stay contiguous.
+ */
+const toPaging = (page, limit, max = 200, defaultLimit = 25) => {
+  let safeLimit = Math.floor(Number(limit));
+  if (!Number.isFinite(safeLimit) || safeLimit < 1) safeLimit = defaultLimit;
+  if (safeLimit > max) safeLimit = max;
+  let safePage = Math.floor(Number(page));
+  if (!Number.isFinite(safePage) || safePage < 1) safePage = 1;
+  return { page: safePage, limit: safeLimit, offset: safeLimit * (safePage - 1) };
+};
+
 module.exports = (function () {
   /**
   * Save OTP to database
@@ -296,9 +309,9 @@ module.exports = (function () {
     try {
       logStream('debug','Openmrs Service', 'Get Visits By Type');
       // Query-string values arrive as strings; Sequelize would emit LIMIT '25' (SQL syntax error).
-      limit = Number(limit) > 0 ? Number(limit) : 25;
-      page = Number(page) > 0 ? Number(page) : 1;
-      let offset = limit * (page - 1);
+      const paging = toPaging(page, limit);
+      limit = paging.limit;
+      const offset = paging.offset;
       let visits = [];
       const resp = {};
 
@@ -323,7 +336,6 @@ module.exports = (function () {
         obsCondition.required = true;
         type = "Completed Visit";
       }
-      if (limit > 200) limit = 200;
       const visitIds = await this.getVisits(type, speciality, isFollowUpRequest);
 
       if (!countOnly) {
@@ -574,11 +586,12 @@ this._getFollowUpVisits = async (
   ) => {
     try {
       logStream('debug','Openmrs Service', 'Get Referred Visits Data');
-      let offset = limit * (Number(page) - 1);
+      const paging = toPaging(page, limit);
+      limit = paging.limit;
+      const offset = paging.offset;
       let visits = [];
       const resp = {};
 
-      if (limit > 200) limit = 200;
       const visitIds = await this.getReferredVisitIds(speciality);
 
       if (!countOnly) {
