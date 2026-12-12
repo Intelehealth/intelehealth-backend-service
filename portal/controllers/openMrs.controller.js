@@ -19,6 +19,7 @@ const getVisitCountQuery = ({ speciality = "General Physician" }) => {
     when  (encounter_type = 14 or encounter_type = 12 or com_enc = 1) then "Completed Visit"
           when  (encounter_type = 9 ) then "Visit In Progress"
           when (encounter_type) = 15 then "Priority"
+          when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"
           when  ((encounter_type = 1 or encounter_type = 6) )  then "Awaiting Consult"
        end as "Status"
 from encounter,
@@ -29,7 +30,9 @@ from encounter,
     max(case
       when attribute_type_id = 6 then value_reference else null end) as "state"    ,
     max(encounter_id) max_enc,
-          max(case when encounter_type = 14 then 1 else 0 end) as com_enc
+          max(case when encounter_type = 14 then 1 else 0 end) as com_enc,
+          max(case when encounter_type = 15 then encounter_id else 0 end) as lastPriorityEnc,
+          max(case when encounter_type = 9 then encounter_id else 0 end) as lastNoteEnc
   from 	visit v,
       visit_attribute va,
       encounter e
@@ -39,6 +42,7 @@ from encounter,
   and va.attribute_type_id in (5,6)
   and va.visit_id = v.visit_id
   and e.voided = 0
+  and e.encounter_type in (1,6,9,12,14,15)
   and e.visit_id = v.visit_id
   group by 	v.visit_id,
         v.patient_id
@@ -49,6 +53,7 @@ group by case
     when  (encounter_type = 14 or encounter_type = 12 or com_enc = 1) then "Completed Visit"
           when  (encounter_type = 9 ) then "Visit In Progress"
           when (encounter_type) = 15 then "Priority"
+          when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"
           when  ((encounter_type = 1 or encounter_type = 6) )  then "Awaiting Consult"
        end;`;
 };
@@ -59,6 +64,7 @@ const getVisitCountQueryForGp = () => {
     when  (encounter_type = 14 or encounter_type = 12 or com_enc = 1) then "Completed Visit"
           when  (encounter_type = 9 ) then "Visit In Progress"
           when (encounter_type) = 15 then "Priority"
+          when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"
           when  ((encounter_type = 1 or encounter_type = 6) )  then "Awaiting Consult"
        end as "Status"
 from encounter,
@@ -66,6 +72,8 @@ from encounter,
   v.patient_id,
       max(encounter_id) as max_enc,
       max(case when encounter_type in (12,14) then 1 else 0 end) as com_enc,
+      max(case when encounter_type = 15 then encounter_id else 0 end) as lastPriorityEnc,
+      max(case when encounter_type = 9 then encounter_id else 0 end) as lastNoteEnc,
       max(case
       when attribute_type_id = 5 then value_reference else null end) as "speciality"
 from visit v
@@ -76,6 +84,7 @@ LEFT JOIN visit_attribute va
 where v.voided = 0
 and date_stopped is null
 and e.voided = 0
+  and e.encounter_type in (1,6,9,12,14,15)
 group by  v.visit_id,
   v.patient_id) as t1
 where encounter_id = max_enc
@@ -84,6 +93,7 @@ group by case
     when  (encounter_type = 14 or encounter_type = 12  or com_enc = 1) then "Completed Visit"
           when  (encounter_type = 9 ) then "Visit In Progress"
           when (encounter_type) = 15 then "Priority"
+          when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"
           when  ((encounter_type = 1 or encounter_type = 6) )  then "Awaiting Consult"
        end;`;
 };

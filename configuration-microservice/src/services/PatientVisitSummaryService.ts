@@ -92,6 +92,7 @@ function getPriorityVisitCount(): Promise<any[]> {
                 ) then "Completed Visit"
                 when (encounter_type = 9) then "Visit In Progress"
                 when (encounter_type) = 15 then "Priority"
+                when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"
                 when (
                     (
                         encounter_type = 1
@@ -125,7 +126,9 @@ function getPriorityVisitCount(): Promise<any[]> {
                             when (v.date_stopped is not null) then 1
                             else 0
                         end
-                    ) as ended
+                    ) as ended,
+                    max(case when encounter_type = 15 then encounter_id else 0 end) as lastPriorityEnc,
+                    max(case when encounter_type = 9 then encounter_id else 0 end) as lastNoteEnc
                 FROM
                     visit v
                     LEFT JOIN encounter e using (visit_id)
@@ -133,6 +136,7 @@ function getPriorityVisitCount(): Promise<any[]> {
                 WHERE
                     v.voided = 0
                     and e.voided = 0
+                    and e.encounter_type in (1, 6, 9, 12, 14, 15)
                 GROUP BY
                     v.visit_id,
                     v.patient_id
