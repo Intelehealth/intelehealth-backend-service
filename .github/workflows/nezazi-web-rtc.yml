@@ -1,0 +1,147 @@
+# Web RTC Deploy (NEZAZI)
+#
+# Builds the web-rtc Docker image and deploys it to the NEZAZI host.
+#
+# Triggers:
+#   - push to ezazi-master-dev (web-rtc/** changes) -> deploys to NEZAZI
+#   - workflow_dispatch (manual)                    -> deploys to NEZAZI
+#
+# Jobs:
+#   1. build   Builds the Docker image (amd64) and uploads it as a workflow artifact
+#   2. deploy  Downloads the artifact and deploys it to the NEZAZI host
+#
+# Required secrets:
+#   NEZAZI_HOST   SSH hostname/IP
+#   DEV_USER      SSH username
+#   DEV_SSH_KEY   SSH private key
+
+name: Web RTC Deploy NEZAZI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [nepal_testing_master]
+    paths:
+      - 'web-rtc/**'
+
+env:
+  DOCKER_IMAGE_NAME: web-rtc
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      migrations_changed: ${{ steps.check-migrations.outputs.changed }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: web-rtc/package-lock.json
+
+      - name: Install dependencies
+        run: npm i --production=false
+        working-directory: web-rtc
+
+      - name: Check for migration file changes
+        id: check-migrations
+        run: |
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            echo "changed=true" >> $GITHUB_OUTPUT
+          else
+            git diff --name-only ${{ github.event.before }} ${{ github.sha }} | grep -q "^web-rtc/migrations/" \
+              && echo "changed=true" >> $GITHUB_OUTPUT \
+              || echo "changed=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build Docker image (amd64)
+        run: |
+          cd web-rtc
+          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} .
+          docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > ../app-image-amd64.tar
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-rtc-amd64
+          path: app-image-amd64.tar
+          retention-days: 3
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      REMOTE_PORT: 22
+      ENV_FILE_PATH: /home/ubuntu/deploy/web-rtc/.env
+      PEM_FOLDER_PATH: /home/ubuntu/deploy/web-rtc/.pem
+      REMOTE_HOST: ${{ secrets.NEZAZI_HOST }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
+    steps:
+      - name: Check host secret
+        run: |
+          if [ -z "$REMOTE_HOST" ]; then
+            echo "NEZAZI_HOST secret is empty or missing"
+            exit 1
+          fi
+
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-rtc-amd64
+
+      - name: Deploy to NEZAZI host
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          REMOTE_TAR="/tmp/app-image-nezazi-${{ github.run_id }}.tar"
+          scp -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=no \
+              -P $REMOTE_PORT \
+              app-image-amd64.tar \
+              $REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR
+          ssh -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=no \
+              -p $REMOTE_PORT \
+              $REMOTE_USER@$REMOTE_HOST <<EOF
+            set -e
+            DOCKER_IMAGE_NAME="${{ env.DOCKER_IMAGE_NAME }}"
+            ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
+            PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
+            REMOTE_TAR="$REMOTE_TAR"
+            docker load -i "\$REMOTE_TAR"
+            rm "\$REMOTE_TAR"
+            docker stop \$DOCKER_IMAGE_NAME || true
+            docker rm \$DOCKER_IMAGE_NAME || true
+            if [ ! -f "\$ENV_FILE_PATH" ]; then
+              echo "Error: .env file not found at \$ENV_FILE_PATH"
+              exit 1
+            fi
+            if [ ! -d "\$PEM_FOLDER_PATH" ]; then
+              echo "Error: .pem folder not found at \$PEM_FOLDER_PATH"
+              exit 1
+            fi
+            lsof -ti:3000 | xargs kill -9 2>/dev/null || true
+            docker ps -a | grep \$DOCKER_IMAGE_NAME | awk '{print \$1}' | xargs -r docker rm -f 2>/dev/null || true
+            sleep 2
+            docker run -d \
+              --name \$DOCKER_IMAGE_NAME \
+              --restart unless-stopped \
+              -p 0.0.0.0:3000:3000 \
+              --env-file \$ENV_FILE_PATH \
+              -v \$PEM_FOLDER_PATH:/app/.pem \
+              --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
+              \$DOCKER_IMAGE_NAME:${{ github.sha }}
+            docker image prune -f
+            echo "Web-rtc deployment to NEZAZI completed successfully"
+          EOF
