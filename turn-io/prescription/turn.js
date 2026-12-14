@@ -1,9 +1,6 @@
 const axios = require("axios");
 const { inSessionWindow, lastActivity } = require("./session");
 
-// Turn WhatsApp API. TURN_API_TOKEN is the workspace API token (app.turn.io ->
-// Settings -> API). Proactive free-form messages only deliver inside the patient's
-// 24h WhatsApp session window (open right after they chat with the bot).
 const { TURN_API_TOKEN, TURN_TEMPLATE_NAMESPACE } = process.env;
 const TURN_API_URL = process.env.TURN_API_URL || "https://whatsapp.turn.io/v1/messages";
 
@@ -24,15 +21,18 @@ const postMessage = (payload) =>
       },
    });
 
-// Notify the patient on WhatsApp that their prescription is ready: 
-// VTT intake visits always get the Hindi copy.
+// WHATSAPP_MESSAGE_LANGUAGE=hi sends the prescription caption and the follow-up message
+// in Hindi for every visit. Unset keeps the default: Hindi for VTT visits, else English.
+const hindiMessages = () => String(process.env.WHATSAPP_MESSAGE_LANGUAGE || "").trim().toLowerCase() === "hi";
+
+// Notify the patient on WhatsApp that their prescription is ready:
 const notifyPrescriptionReady = async ({ number, pdfUrl, filename, name, resend, vtt }) => {
    if (!TURN_API_TOKEN) throw new Error("TURN_API_TOKEN is not set");
    const to = normalizeNumber(number);
    if (!to) throw new Error("recipient number is required");
 
    let caption;
-   if (vtt) {
+   if (vtt || hindiMessages()) {
       const greeting = name ? `नमस्ते ${name}, ` : "";
       caption = resend
          ? `${greeting}आपका अपडेट किया गया प्रिस्क्रिप्शन तैयार है।`
@@ -57,12 +57,15 @@ const notifyFollowUpScheduled = async ({ number, patientName, date }) => {
    const to = normalizeNumber(number);
    if (!to) throw new Error("recipient number is required");
 
-   const forWhom = patientName ? ` for ${patientName}` : "";
-   await postMessage({
-      to,
-      type: "text",
-      text: { body: `Doctor has advised a follow-up visit on ${date}${forWhom}.` },
-   });
+   let body;
+   if (hindiMessages()) {
+      const greeting = patientName ? `नमस्ते ${patientName}, ` : "";
+      body = `${greeting}डॉक्टर ने ${date} को फॉलो-अप विज़िट की सलाह दी है।`;
+   } else {
+      const forWhom = patientName ? ` for ${patientName}` : "";
+      body = `Doctor has advised a follow-up visit on ${date}${forWhom}.`;
+   }
+   await postMessage({ to, type: "text", text: { body } });
 };
 
 // Approved WhatsApp template send (works outside the 24h session window). bodyParams fill {{1}}, {{2}}, ... in order.
