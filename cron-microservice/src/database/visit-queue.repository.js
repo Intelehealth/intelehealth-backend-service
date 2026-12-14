@@ -29,6 +29,7 @@ const VISIT_STATUS_QUERY = `select
         ) then "Completed Visit"
         when (encounter_type = 9) then "Visit In Progress"
         when (encounter_type) = 15 then "Priority"
+        when (encounter_type in (1, 6) and lastPriorityEnc > lastNoteEnc) then "Priority"
         when (
             (
                 encounter_type = 1
@@ -62,7 +63,9 @@ from
                   when (v.date_stopped is not null) then 1
                   else 0
               end
-          ) as ended
+          ) as ended,
+            max(case when encounter_type = 15 then encounter_id else 0 end) as lastPriorityEnc,
+            max(case when encounter_type = 9 then encounter_id else 0 end) as lastNoteEnc
         from
             visit v
             LEFT JOIN encounter e on e.visit_id = v.visit_id and (e.encounter_type IN (1,6,9,12,14,15))
