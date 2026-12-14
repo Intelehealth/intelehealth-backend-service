@@ -1,0 +1,23 @@
+# Dependencies are installed inside the image. CI runs `npm i` on the runner
+# before `docker build`, so without this the runner's node_modules would
+# overwrite the image's own.
+node_modules
+npm-debug.log*
+
+# Secrets: supplied at run time through --env-file and the /app/.pem volume,
+# never baked into the image.
+.env
+.env.*
+**/.env
+.pem
+*.pem
+
+# Build output and tooling that the image does not need.
+dist
+build
+.git
+.gitignore
+.dockerignore
+Dockerfile
+.vscode
+.idea
