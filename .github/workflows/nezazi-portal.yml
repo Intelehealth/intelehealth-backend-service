@@ -1,0 +1,174 @@
+# Portal Deploy NEZAZI
+#
+# Builds the portal Docker image and deploys it to the NEZAZI host.
+#
+# Triggers:
+#   - push to ezazi-nepal-changes (portal/** changes) -> deploys to NEZAZI
+#   - workflow_dispatch (manual)                     -> deploys to NEZAZI
+#
+# Jobs:
+#   1. build   Builds the Docker image (amd64) and uploads it as a workflow artifact
+#   2. deploy  Downloads the artifact, swaps the container, and waits for it
+#              to become healthy
+#
+# Required secrets:
+#   NEZAZI_HOST   SSH hostname/IP
+#   DEV_USER      SSH username
+#   DEV_SSH_KEY   SSH private key
+
+name: Portal Deploy (NEZAZI)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [nepal_testing_master]
+    paths:
+      - 'portal/**'
+
+# Serialize runs per branch: two pushes (or push + manual dispatch) must not
+# deploy to the host concurrently. New runs queue instead of cancelling
+# an in-flight deploy.
+concurrency:
+  group: portal-deploy-nezazi-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOCKER_IMAGE_NAME: portal
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: portal/package-lock.json
+
+      - name: Install dependencies
+        run: npm i --production=false
+        working-directory: portal
+
+      - name: Build Docker image (amd64)
+        run: |
+          cd portal
+          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} .
+          docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > ../app-image-amd64.tar
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: portal-amd64
+          path: app-image-amd64.tar
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      REMOTE_PORT: 22
+      ENV_FILE_PATH: /home/ubuntu/deploy/portal/.env
+      PEM_FOLDER_PATH: /home/ubuntu/deploy/portal/.pem
+      REMOTE_HOST: ${{ secrets.NEZAZI_HOST }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
+    steps:
+      - name: Check host and add to known_hosts
+        run: |
+          if [ -z "$REMOTE_HOST" ]; then
+            echo "NEZAZI_HOST secret is empty or missing"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          ssh-keyscan -p $REMOTE_PORT -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: portal-amd64
+
+      - name: Deploy to NEZAZI host
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          REMOTE_TAR="/tmp/app-image-nezazi-${{ github.run_id }}.tar"
+          # Upload to a writable temp location first. Writing directly into
+          # /home/ubuntu/deploy/portal can fail if that directory is not writable
+          # by the deploy SSH user.
+          scp -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
+              -P $REMOTE_PORT \
+              app-image-amd64.tar \
+              $REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR
+          # Quoted 'EOF': nothing below is expanded on the runner, so every
+          # shell variable runs on the server. GitHub expressions are still filled in.
+          ssh -T -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
+              -p $REMOTE_PORT \
+              $REMOTE_USER@$REMOTE_HOST <<'EOF'
+            set -euo pipefail
+            NAME="${{ env.DOCKER_IMAGE_NAME }}"
+            SHA="${{ github.sha }}"
+            ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
+            PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
+            REMOTE_TAR="/tmp/app-image-nezazi-${{ github.run_id }}.tar"
+            TARGET="nezazi"
+
+            docker load -i "$REMOTE_TAR"
+            rm -f "$REMOTE_TAR"
+
+            # Validate prerequisites BEFORE touching the running container,
+            # so any failure below leaves the current version serving traffic.
+            if [ ! -f "$ENV_FILE_PATH" ]; then
+              echo "Error: .env file not found at $ENV_FILE_PATH"
+              exit 1
+            fi
+            if [ ! -d "$PEM_FOLDER_PATH" ]; then
+              echo "Error: .pem folder not found at $PEM_FOLDER_PATH"
+              exit 1
+            fi
+
+            # Stop and replace the existing container before starting the new image.
+            docker stop "$NAME" || true
+            docker rm "$NAME" || true
+            docker run -d \
+              --name "$NAME" \
+              --restart unless-stopped \
+              -p 3004:3004 \
+              --env-file "$ENV_FILE_PATH" \
+              -v "$PEM_FOLDER_PATH:/app/.pem" \
+              --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
+              "$NAME:$SHA"
+
+            echo "Waiting for $NAME to become healthy..."
+            for i in $(seq 1 30); do
+              state=$(docker inspect --format '{{.State.Status}}' "$NAME" 2>/dev/null || echo missing)
+              health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$NAME" 2>/dev/null || echo unknown)
+              echo "Attempt $i: state=$state health=$health"
+              # Healthy, or no HEALTHCHECK in the image and still running after ~15s
+              if [ "$health" = "healthy" ] || { [ "$health" = "none" ] && [ "$state" = "running" ] && [ "$i" -ge 3 ]; }; then
+                echo "Portal deployment on $TARGET successful! Ports: $(docker port "$NAME" | tr '\n' ' ')"
+                # Remove older portal:<sha> images (prune -f alone never removes tagged images)
+                docker images "$NAME" --format '{{.Repository}}:{{.Tag}}' | grep -vx "$NAME:$SHA" | xargs -r docker rmi || true
+                docker image prune -f || true
+                exit 0
+              fi
+              sleep 5
+            done
+
+            echo "Portal deployment on $TARGET FAILED - last 100 log lines:"
+            docker logs --tail 100 "$NAME" || true
+            docker inspect --format '{{json .State}}' "$NAME" || true
+            docker image prune -f || true
+            exit 1
+          EOF
