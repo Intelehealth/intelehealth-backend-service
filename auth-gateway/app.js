@@ -12,14 +12,26 @@ const cors = require("cors");
 const app = express();
 app.set("view engine", "html");
 
+/*
+ * Allowed browser origins come from ALLOWED_ORIGINS in each host's .env
+ * (JSON array or comma-separated list), so one image serves every host.
+ */
+const allowedOrigins = (() => {
+  const raw = process.env.ALLOWED_ORIGINS;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map((o) => String(o).trim());
+  } catch (e) {
+    /* not JSON: treat as a comma-separated list */
+  }
+  return raw.split(",").map((o) => o.trim()).filter(Boolean);
+})();
+
 app.use(cors(
   {
     origin: (origin, callback) => {
-      if (['https://devezazi.intelehealth.org'].indexOf(origin) !== -1) {
-        callback(null, true)
-      } else {
-        callback(new Error('origin not allowed by Cors'))
-      }
+      callback(null, allowedOrigins.includes(origin));
     },
     optionsSuccessStatus: 200,
     credentials: true
