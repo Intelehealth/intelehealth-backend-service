@@ -9,6 +9,11 @@ import { Features } from '@src/models/mst_features.model';
 
 export const PRESCRIPTION_NOTES_NOT_FOUND_ERR = 'Prescription notes entry not found';
 export const NOTES_MUST_BE_NON_EMPTY_ARRAY = 'Notes must be a non-empty array of strings';
+export const SPECIALTY_REQUIRED_ERR = 'Specialty is required';
+export const SPECIALTY_ALREADY_EXISTS_ERR = 'Prescription notes for this specialty already exist';
+export const INVALID_PLATFORM_ERR = 'Platform must be Mobile, Webapp or Both';
+const PLATFORMS = ['Mobile', 'Webapp', 'Both'] as const;
+type Platform = typeof PLATFORMS[number];
 
 // **** Helpers **** //
 
@@ -55,6 +60,50 @@ async function getAll(): Promise<{
         }),
     ]);
     return { prescription_notes_section, prescription_notes };
+}
+
+/**
+ * Add a specialty with its notes (enabled). The specialty name must be unique, ignoring case,
+ * since prescriptions match it against the doctor's specialization.
+ */
+async function create(
+    specialty: unknown,
+    notes: unknown,
+    platform: unknown,
+    user_id: string,
+    user_name: string
+): Promise<PrescriptionNotes> {
+    const name = typeof specialty === 'string' ? specialty.trim() : '';
+    if (!name) {
+        throw new RouteError(HttpStatusCodes.BAD_REQUEST, SPECIALTY_REQUIRED_ERR);
+    }
+    if (!isStringArray(notes) || notes.length === 0) {
+        throw new RouteError(HttpStatusCodes.BAD_REQUEST, NOTES_MUST_BE_NON_EMPTY_ARRAY);
+    }
+    if (platform != null && !PLATFORMS.includes(platform as Platform)) {
+        throw new RouteError(HttpStatusCodes.BAD_REQUEST, INVALID_PLATFORM_ERR);
+    }
+
+    const existing = await PrescriptionNotes.findAll({ attributes: ['specialty'], raw: true });
+    if (existing.some((r) => r.specialty.trim().toLowerCase() === name.toLowerCase())) {
+        throw new RouteError(HttpStatusCodes.CONFLICT, SPECIALTY_ALREADY_EXISTS_ERR);
+    }
+
+    const row = await PrescriptionNotes.create({
+        specialty: name,
+        notes: notes.map((n) => n.trim()),
+        is_enabled: true,
+        platform: (platform as Platform) ?? 'Both',
+    });
+    await syncToDicConfig();
+
+    await AuditTrail.create({
+        user_id,
+        user_name,
+        activity_type: 'PRESCRIPTION NOTES CONTENT UPDATED',
+        description: `Added prescription notes for "${name}" with ${notes.length} item(s).`,
+    });
+    return row;
 }
 
 /**
@@ -125,6 +174,7 @@ async function updateNotes(
 
 export default {
     getAll,
+    create,
     updateIsEnabled,
     updateNotes,
 } as const;
