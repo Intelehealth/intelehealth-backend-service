@@ -69,6 +69,10 @@ async function ddxManual(body) {
   return forward('/ddx/manual', body);
 }
 
+async function ddxManualRemove(body) {
+  return forward('/ddx/manual/remove', body);
+}
+
 async function ttxManual(body) {
   return forward('/ttx/manual', body);
 }
@@ -87,4 +91,4 @@ async function ttxError(body) {
   return reportError('/ttx/error', body);
 }
 
-module.exports = { ddx, ttxv1, ddxfinal, ttxfinal, ddxManual, ttxManual, ddxError, ttxError };
+module.exports = { ddx, ttxv1, ddxfinal, ttxfinal, ddxManual, ddxManualRemove, ttxManual, ddxError, ttxError };
