@@ -111,6 +111,15 @@ const ddxManual = async (req, res) => {
   }
 };
 
+const ddxManualRemove = async (req, res) => {
+  try {
+    const data = await aiDiagnosisService.ddxManualRemove(req.body);
+    return res.status(200).json(data);
+  } catch (err) {
+    return respondWithError(res, '/ddx/manual/remove', err);
+  }
+};
+
 const ttxManual = async (req, res) => {
   try {
     const data = await aiDiagnosisService.ttxManual(req.body);
@@ -138,4 +147,4 @@ const ttxError = async (req, res) => {
   }
 };
 
-module.exports = { ddx, ttxv1, ddxfinal, ttxfinal, ddxManual, ttxManual, ddxError, ttxError, respondWithError };
+module.exports = { ddx, ttxv1, ddxfinal, ttxfinal, ddxManual, ddxManualRemove, ttxManual, ddxError, ttxError, respondWithError };
