@@ -1,0 +1,214 @@
+name: Staging Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_portal:
+        description: 'Deploy portal to staging.intelehealth.org'
+        type: boolean
+        default: false
+      deploy_auth_gateway:
+        description: 'Deploy auth-gateway to staging.intelehealth.org'
+        type: boolean
+        default: false
+      deploy_web_rtc:
+        description: 'Deploy web-rtc to staging.intelehealth.org'
+        type: boolean
+        default: false
+  push:
+    branches: [production_master]
+    paths:
+      - 'portal/**'
+      - 'auth-gateway/**'
+      - 'web-rtc/**'
+
+concurrency:
+  group: staging-deploy
+  cancel-in-progress: false
+
+env:
+  REMOTE_HOST: staging.intelehealth.org
+  REMOTE_PORT: 22
+  DOCKER_NETWORK: openmrs-staging_default
+  DEPLOY_ROOT: /home/ubuntu/deploy/ida6
+
+jobs:
+  select:
+    if: github.ref == 'refs/heads/production_master'
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      any: ${{ steps.pick.outputs.any }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select services
+        id: pick
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          IN_PORTAL: ${{ inputs.deploy_portal }}
+          IN_AUTH_GATEWAY: ${{ inputs.deploy_auth_gateway }}
+          IN_WEB_RTC: ${{ inputs.deploy_web_rtc }}
+        run: |
+          services='[{"service":"portal","port":"3005","npm_install":true},{"service":"auth-gateway","port":"3031","npm_install":false},{"service":"web-rtc","port":"3001","npm_install":true}]'
+          selected='[]'
+          for svc in portal auth-gateway web-rtc; do
+            pick=false
+            if [ "$EVENT_NAME" == "push" ]; then
+              if [ -z "$BEFORE_SHA" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+                pick=true
+              elif git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA" | grep -q "^$svc/"; then
+                pick=true
+              fi
+            else
+              case "$svc" in
+                portal)       pick="$IN_PORTAL" ;;
+                auth-gateway) pick="$IN_AUTH_GATEWAY" ;;
+                web-rtc)      pick="$IN_WEB_RTC" ;;
+              esac
+            fi
+            if [ "$pick" == "true" ]; then
+              selected=$(echo "$selected" | jq -c --arg s "$svc" --argjson all "$services" '. + [$all[] | select(.service == $s)]')
+            fi
+          done
+          echo "Selected: $selected"
+          echo "matrix={\"include\":$selected}" >> $GITHUB_OUTPUT
+          if [ "$selected" == "[]" ]; then
+            echo "any=false" >> $GITHUB_OUTPUT
+          else
+            echo "any=true" >> $GITHUB_OUTPUT
+          fi
+
+  deploy:
+    needs: select
+    if: needs.select.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJson(needs.select.outputs.matrix) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+      CONTAINER_NAME: ida6-${{ matrix.service }}
+      HOST_PORT: ${{ matrix.port }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        if: matrix.npm_install
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: ${{ matrix.service }}/package-lock.json
+
+      - name: Install dependencies
+        if: matrix.npm_install
+        run: npm i --production=false
+        working-directory: ${{ matrix.service }}
+
+      - name: Build Docker image
+        run: |
+          docker build -t "$CONTAINER_NAME:$GITHUB_SHA" "./$SERVICE"
+          docker save "$CONTAINER_NAME:$GITHUB_SHA" > app-image.tar
+
+      - name: Deploy ${{ matrix.service }} to staging.intelehealth.org
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$REMOTE_PORT" -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+          REMOTE_TAR="/tmp/$CONTAINER_NAME-${{ github.run_id }}.tar"
+          scp -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
+              -P "$REMOTE_PORT" \
+              app-image.tar \
+              "$REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR"
+          ssh -T -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
+              -p "$REMOTE_PORT" \
+              "$REMOTE_USER@$REMOTE_HOST" \
+              bash -s -- "$CONTAINER_NAME" "$GITHUB_SHA" "$HOST_PORT" "$DOCKER_NETWORK" "$DEPLOY_ROOT/$SERVICE" "$REMOTE_TAR" <<'EOF'
+          set -euo pipefail
+          NAME="$1"
+          SHA="$2"
+          PORT="$3"
+          NETWORK="$4"
+          DEPLOY_DIR="$5"
+          REMOTE_TAR="$6"
+          ENV_FILE="$DEPLOY_DIR/.env"
+          PEM_DIR="$DEPLOY_DIR/.pem"
+          PREV="$NAME-prev"
+
+          case "$NAME" in
+            ida6-*) ;;
+            *) echo "Refusing to deploy container $NAME: not a staging (ida6-) container"; rm -f "$REMOTE_TAR"; exit 1 ;;
+          esac
+
+          docker load -i "$REMOTE_TAR"
+          rm -f "$REMOTE_TAR"
+
+          if [ ! -f "$ENV_FILE" ]; then
+            echo "Error: .env file not found at $ENV_FILE"
+            exit 1
+          fi
+          if [ ! -d "$PEM_DIR" ]; then
+            echo "Error: .pem folder not found at $PEM_DIR"
+            exit 1
+          fi
+          if ! docker network inspect "$NETWORK" >/dev/null 2>&1; then
+            echo "Error: docker network $NETWORK not found"
+            exit 1
+          fi
+
+          docker rm -f "$PREV" "$NAME-failed" >/dev/null 2>&1 || true
+          PREV_IMAGE=""
+          if docker inspect "$NAME" >/dev/null 2>&1; then
+            PREV_IMAGE=$(docker inspect -f '{{.Config.Image}}' "$NAME")
+            docker stop "$NAME"
+            docker rename "$NAME" "$PREV"
+          fi
+
+          started=false
+          if docker run -d \
+              --name "$NAME" \
+              --restart unless-stopped \
+              --network "$NETWORK" \
+              -p "$PORT:$PORT" \
+              --env-file "$ENV_FILE" \
+              -v "$PEM_DIR:/app/.pem" \
+              --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
+              "$NAME:$SHA"; then
+            sleep 15
+            running=$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || echo false)
+            restarts=$(docker inspect -f '{{.RestartCount}}' "$NAME" 2>/dev/null || echo 1)
+            if [ "$running" == "true" ] && [ "$restarts" == "0" ]; then
+              started=true
+            fi
+          fi
+
+          if [ "$started" != "true" ]; then
+            echo "Error: $NAME did not stay up, restoring the previous container"
+            docker stop "$NAME" >/dev/null 2>&1 || true
+            docker rename "$NAME" "$NAME-failed" >/dev/null 2>&1 || true
+            if docker inspect "$PREV" >/dev/null 2>&1; then
+              docker rename "$PREV" "$NAME"
+              docker start "$NAME"
+            fi
+            exit 1
+          fi
+
+          docker rm -f "$PREV" >/dev/null 2>&1 || true
+          docker images "$NAME" --format '{{.Repository}}:{{.Tag}}' | grep -vx "$NAME:$SHA" | grep -vxF "$PREV_IMAGE" | xargs -r docker rmi || true
+          echo "Previous image kept for rollback: ${PREV_IMAGE:-none}"
+          echo "$NAME deployed to staging.intelehealth.org at $SHA"
+          EOF

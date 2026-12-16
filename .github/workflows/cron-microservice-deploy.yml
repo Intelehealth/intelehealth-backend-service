@@ -12,7 +12,7 @@
 #   3. deploy          Matrix job — downloads the artifact and deploys to each host in parallel
 #
 # Required secrets:
-#   DEV_HOST, TURN_HOST   — SSH hostnames/IPs
+#   DEV_HOST              — SSH hostnames/IPs
 #   DEV_USER              — SSH username
 #   DEV_SSH_KEY           — SSH private key
 #

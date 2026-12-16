@@ -15,6 +15,19 @@ async function getAll(_: IReq, res: IRes) {
 }
 
 /**
+ * Add a specialty with its prescription notes.
+ */
+async function create(
+    req: IReqUser<{ specialty: string; notes: string[]; platform?: 'Mobile' | 'Webapp' | 'Both' | null }>,
+    res: IRes
+) {
+    const { specialty, notes, platform } = req.body;
+    const { userId, name } = req.user.data;
+    const data = await PrescriptionNotesService.create(specialty, notes, platform, userId, name);
+    return res.status(HttpStatusCodes.CREATED).json({ success: true, data });
+}
+
+/**
  * Toggle is_enabled for a specialty's prescription notes.
  */
 async function updateIsEnabled(req: IReqUser<{ is_enabled: boolean }>, res: IRes) {
@@ -40,6 +53,7 @@ async function updateNotes(req: IReqUser<{ notes: string[] }>, res: IRes) {
 
 export default {
     getAll,
+    create,
     updateIsEnabled,
     updateNotes,
 } as const;
