@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('crypto');
-const { fn, col, literal } = require('sequelize');
+const { fn, col, literal, Op } = require('sequelize');
 const voicedoc = require('./voicedoc');
 const flags = require('./voicedoc/flags');
 const openmrs = require('./voicedoc/openmrs');
@@ -32,6 +32,19 @@ function setChunkModel(model) {
   chunkModelOverride = model;
 }
 
+let feedbackModelOverride = null;
+
+function getFeedbackModel() {
+  if (feedbackModelOverride) {
+    return feedbackModelOverride;
+  }
+  return require('../models').call_transcript_feedback;
+}
+
+function setFeedbackModel(model) {
+  feedbackModelOverride = model;
+}
+
 const PREVIEW_CHARS = 160;
 const MAX_LIMIT = 50;
 const DISABLED_MESSAGE = 'Voice transcription is disabled';
@@ -58,6 +71,12 @@ function normaliseSource(source) {
 
 async function assertEnabled(source) {
   if (!(await flags.isRecordingEnabled(source))) {
+    throw httpError(403, DISABLED_MESSAGE, 'VOICEDOC_DISABLED');
+  }
+}
+
+async function assertSectionEnabled() {
+  if (!(await flags.isSectionEnabled())) {
     throw httpError(403, DISABLED_MESSAGE, 'VOICEDOC_DISABLED');
   }
 }
@@ -480,11 +499,73 @@ function parseListQuery(query = {}) {
       throw httpError(400, `source must be one of: ${flags.SOURCES.join(', ')}.`);
     }
   }
-  return { page, limit, source };
+  let groupBy = null;
+  if (query.groupBy !== undefined && query.groupBy !== '') {
+    groupBy = String(query.groupBy).trim().toLowerCase();
+    if (groupBy !== 'visit') {
+      throw httpError(400, 'groupBy must be: visit.');
+    }
+  }
+  return { page, limit, source, groupBy };
+}
+
+async function listGroupedTranscripts({ page, limit, source }) {
+  const Model = getModel();
+  const where = source ? { source } : {};
+  const total = Number(await Model.count({ where, distinct: true, col: 'visit_id' })) || 0;
+  const groups = (await Model.findAll({
+    where,
+    attributes: ['visit_id', [fn('MAX', col('started_at')), 'latest_started_at'], [fn('COUNT', col('id')), 'attempts']],
+    group: ['visit_id'],
+    order: [[literal('latest_started_at'), 'DESC'], ['visit_id', 'DESC']],
+    offset: (page - 1) * limit,
+    limit,
+    raw: true,
+  })).map(plain);
+  const visitIds = groups.map((g) => g.visit_id).filter((id) => id !== null && id !== undefined);
+  if (!visitIds.length) {
+    return { items: [], total, page, limit };
+  }
+  const rows = (await Model.findAll({
+    where: { ...where, visit_id: { [Op.in]: visitIds } },
+    attributes: LIST_ATTRIBUTES,
+    order: [['started_at', 'DESC'], ['id', 'DESC']],
+  })).map(plain);
+  const names = await safeNames(rows);
+  const byVisit = new Map();
+  for (const row of rows) {
+    if (!byVisit.has(row.visit_id)) {
+      byVisit.set(row.visit_id, []);
+    }
+    byVisit.get(row.visit_id).push(toItem(row, names));
+  }
+  const items = [];
+  for (const group of groups) {
+    const attempts = byVisit.get(group.visit_id) || [];
+    if (!attempts.length) {
+      logStream('error', `VoiceDoc grouped list: visit ${group.visit_id} had no rows on second read`, 'VoiceDoc');
+      continue;
+    }
+    const latest = attempts[0];
+    items.push({
+      visitUuid: group.visit_id,
+      patientUuid: latest.patientUuid,
+      patientName: latest.patientName,
+      patientIdentifier: latest.patientIdentifier,
+      doctorName: latest.doctorName,
+      attempts: attempts.length,
+      latestStartedAt: latest.startedAt,
+      items: attempts,
+    });
+  }
+  return { items, total, page, limit };
 }
 
 async function listTranscripts(query) {
-  const { page, limit, source } = parseListQuery(query);
+  const { page, limit, source, groupBy } = parseListQuery(query);
+  if (groupBy === 'visit') {
+    return listGroupedTranscripts({ page, limit, source });
+  }
   const { rows, count } = await getModel().findAndCountAll({
     where: source ? { source } : {},
     attributes: LIST_ATTRIBUTES,
@@ -559,6 +640,102 @@ async function loadChunks(transcriptId) {
   }
 }
 
+function toFeedback(row) {
+  return {
+    id: row.id,
+    rating: row.rating,
+    reason: row.reason || null,
+    comment: row.comment ?? null,
+    userUuid: row.user_uuid || null,
+    createdAt: row.created_at || row.createdAt || null,
+  };
+}
+
+async function loadFeedback(visitId) {
+  try {
+    const rows = await getFeedbackModel().findAll({
+      where: { visit_id: visitId },
+      order: [['created_at', 'DESC'], ['id', 'DESC']],
+    });
+    return rows.map(plain).map(toFeedback);
+  } catch (err) {
+    logStream('error', `VoiceDoc feedback of visit ${visitId} failed to load: ${err.message}`, 'VoiceDoc');
+    return [];
+  }
+}
+
+const FEEDBACK_RATINGS = ['flag', 'helpful'];
+const FEEDBACK_REASONS = ['incorrect', 'not_said', 'missing', 'unsafe', 'other'];
+const FEEDBACK_COMMENT_MAX = 1000;
+
+function parseFeedback(input) {
+  const body = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const rating = body.rating;
+  if (!FEEDBACK_RATINGS.includes(rating)) {
+    throw httpError(400, `rating must be one of: ${FEEDBACK_RATINGS.join(', ')}.`);
+  }
+  const values = { visit_id: requiredString(body, 'visitUuid'), rating, reason: null, comment: null, note_obs_uuid: null, call_transcript_id: null };
+  if (values.visit_id.length > 36) {
+    throw httpError(400, 'visitUuid is too long.');
+  }
+  const noteObs = optionalString(body, 'noteObsUuid');
+  if (noteObs !== undefined && noteObs.trim()) {
+    if (noteObs.trim().length > 36) {
+      throw httpError(400, 'noteObsUuid is too long.');
+    }
+    values.note_obs_uuid = noteObs.trim();
+  }
+  if (body.reason !== undefined && body.reason !== null && body.reason !== '') {
+    if (!FEEDBACK_REASONS.includes(body.reason)) {
+      throw httpError(400, `reason must be one of: ${FEEDBACK_REASONS.join(', ')}.`);
+    }
+    values.reason = body.reason;
+  }
+  const comment = optionalString(body, 'comment');
+  if (comment !== undefined && comment.trim()) {
+    if (comment.trim().length > FEEDBACK_COMMENT_MAX) {
+      throw httpError(400, `comment must be at most ${FEEDBACK_COMMENT_MAX} characters.`);
+    }
+    values.comment = comment.trim();
+  }
+  let transcriptId = null;
+  if (body.transcriptId !== undefined && body.transcriptId !== null && body.transcriptId !== '') {
+    const raw = String(body.transcriptId);
+    if (typeof body.transcriptId === 'boolean' || typeof body.transcriptId === 'object' || !/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < 1) {
+      throw httpError(400, 'transcriptId must be an integer of 1 or more.');
+    }
+    transcriptId = Number(raw);
+  }
+  return { values, transcriptId };
+}
+
+async function saveFeedback(input, userUuid) {
+  const { values, transcriptId } = parseFeedback(input);
+  await assertSectionEnabled();
+  let resolved = null;
+  if (transcriptId !== null) {
+    const found = plain(await getModel().findByPk(transcriptId));
+    if (found) {
+      resolved = found.id;
+    } else {
+      logStream('error', `VoiceDoc feedback: transcript ${transcriptId} not found, stored without link`, 'VoiceDoc');
+    }
+  } else if (values.note_obs_uuid) {
+    const found = plain(await getModel().findOne({ where: { note_obs_uuid: values.note_obs_uuid }, attributes: ['id'] }));
+    if (found) {
+      resolved = found.id;
+    } else {
+      logStream('error', `VoiceDoc feedback: no transcript for note obs ${values.note_obs_uuid}, stored without link`, 'VoiceDoc');
+    }
+  }
+  const created = await getFeedbackModel().create({
+    ...values,
+    call_transcript_id: resolved,
+    user_uuid: typeof userUuid === 'string' && userUuid ? userUuid : null,
+  });
+  return { id: created.id };
+}
+
 async function getTranscript(id) {
   const raw = String(id ?? '');
   if (!/^\d+$/.test(raw)) {
@@ -569,7 +746,7 @@ async function getTranscript(id) {
     throw httpError(404, 'Transcript not found.');
   }
   const summary = parseStoredSummary(row.summary);
-  const [names, chunks] = await Promise.all([safeNames([row]), loadChunks(row.id)]);
+  const [names, chunks, feedback] = await Promise.all([safeNames([row]), loadChunks(row.id), loadFeedback(row.visit_id)]);
   const item = toItem({ ...row, transcript_preview: row.transcript, has_summary: summary !== null }, names);
   return {
     ...item,
@@ -585,6 +762,7 @@ async function getTranscript(id) {
     noteStatus: row.note_status || null,
     noteError: row.note_error || null,
     chunks,
+    feedback,
   };
 }
 
@@ -606,6 +784,10 @@ async function saveNote(row, summary) {
     await getModel().update({ note_status: 'disabled', note_error: null }, where);
     return;
   }
+  if (await flags.isShadowMode()) {
+    await getModel().update({ note_status: 'shadow', note_error: null }, where);
+    return;
+  }
   try {
     const encounterUuid = await openmrs.findVisitNoteEncounter(row.visit_id);
     if (!encounterUuid) {
@@ -614,6 +796,10 @@ async function saveNote(row, summary) {
     }
     const obsUuid = row.note_obs_uuid || await previousNoteObs(row);
     const saved = await openmrs.upsertNote({ patientUuid: row.patient_id, encounterUuid, value: summary, obsUuid });
+    if (saved.skipped) {
+      await getModel().update({ note_status: 'empty', note_error: null }, where);
+      return;
+    }
     await getModel().update({ note_obs_uuid: saved.uuid || null, note_status: saved.updated ? 'updated' : 'saved', note_error: null }, where);
   } catch (err) {
     const detail = err.response && err.response.data ? JSON.stringify(err.response.data).slice(0, 500) : err.message;
@@ -667,11 +853,217 @@ async function regenerateVisitSummary(id) {
   return getTranscript(raw);
 }
 
+const MOBILE_STATUSES = ['done', 'empty', 'error'];
+const CHUNK_STATUSES = ['queued', 'uploaded', 'failed', 'skipped'];
+
+function requiredString(body, field) {
+  const value = body[field];
+  if (typeof value !== 'string' || !value.trim()) {
+    throw httpError(400, `${field} is required.`);
+  }
+  return value.trim();
+}
+
+function optionalString(body, field) {
+  const value = body[field];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw httpError(400, `${field} must be a string.`);
+  }
+  return value;
+}
+
+function nonNegativeInt(value, field) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > MAX_INT) {
+    throw httpError(400, `${field} must be a non-negative integer.`);
+  }
+  return value;
+}
+
+function optionalInt(body, field) {
+  return body[field] === undefined || body[field] === null ? undefined : nonNegativeInt(body[field], field);
+}
+
+function requiredDate(body, field) {
+  const value = body[field];
+  const date = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value.trim()) ? new Date(value.trim()) : null;
+  if (!date || Number.isNaN(date.getTime())) {
+    throw httpError(400, `${field} must be a valid ISO-8601 date.`);
+  }
+  return date;
+}
+
+function optionalObject(body, field) {
+  const value = body[field];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw httpError(400, `${field} must be an object.`);
+  }
+  return value;
+}
+
+function parseMobileChunks(list) {
+  if (list === undefined || list === null) {
+    return [];
+  }
+  if (!Array.isArray(list)) {
+    throw httpError(400, 'chunks must be an array.');
+  }
+  const seen = new Set();
+  return list.map((item, index) => {
+    const at = `chunks[${index}]`;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw httpError(400, `${at} must be an object.`);
+    }
+    const n = item.chunkNumber;
+    if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1 || n > MAX_INT) {
+      throw httpError(400, `${at}.chunkNumber must be an integer of 1 or more.`);
+    }
+    if (seen.has(n)) {
+      throw httpError(400, `${at}.chunkNumber ${n} is duplicated.`);
+    }
+    seen.add(n);
+    if (!CHUNK_STATUSES.includes(item.status)) {
+      throw httpError(400, `${at}.status must be one of: ${CHUNK_STATUSES.join(', ')}.`);
+    }
+    const error = item.error === undefined || item.error === null ? null : item.error;
+    if (error !== null && typeof error !== 'string') {
+      throw httpError(400, `${at}.error must be a string.`);
+    }
+    return {
+      chunk_number: n,
+      status: item.status,
+      attempts: item.attempts === undefined || item.attempts === null ? 0 : nonNegativeInt(item.attempts, `${at}.attempts`),
+      bytes: item.bytes === undefined || item.bytes === null ? null : nonNegativeInt(item.bytes, `${at}.bytes`),
+      duration_ms: item.durationMs === undefined || item.durationMs === null ? null : nonNegativeInt(item.durationMs, `${at}.durationMs`),
+      response: jsonColumn(item.response),
+      error,
+      uploaded_at: item.status === 'uploaded' ? new Date() : null,
+    };
+  });
+}
+
+function parseMobileTranscript(input) {
+  const body = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const status = body.status;
+  if (!MOBILE_STATUSES.includes(status)) {
+    throw httpError(400, `status must be one of: ${MOBILE_STATUSES.join(', ')}.`);
+  }
+  const values = {
+    visit_id: requiredString(body, 'visitUuid'),
+    patient_id: requiredString(body, 'patientUuid'),
+    recording_name: requiredString(body, 'recordingName'),
+    status,
+    started_at: requiredDate(body, 'startedAt'),
+    ended_at: requiredDate(body, 'endedAt'),
+  };
+  const chunkId = requiredString(body, 'chunkId');
+  if (values.ended_at < values.started_at) {
+    throw httpError(400, 'endedAt must not be before startedAt.');
+  }
+  const text = optionalString(body, 'transcript');
+  if (status === 'done' && (text === undefined || !text.trim())) {
+    throw httpError(400, 'transcript is required when status is done.');
+  }
+  const strings = [
+    ['doctorUuid', 'doctor_id'],
+    ['chwUuid', 'chw_id'],
+    ['jatayuAccount', 'voicedoc_account'],
+    ['language', 'language'],
+    ['error', 'error'],
+    ['visitSummary', 'visit_summary'],
+  ];
+  for (const [field, column] of strings) {
+    const value = optionalString(body, field);
+    if (value !== undefined) {
+      values[column] = value;
+    }
+  }
+  if (text !== undefined) {
+    values.transcript = text;
+  }
+  for (const [field, column] of [['chunksReceived', 'chunks_received'], ['chunksUploaded', 'chunks_uploaded'], ['chunksFailed', 'chunks_failed']]) {
+    const value = optionalInt(body, field);
+    if (value !== undefined) {
+      values[column] = value;
+    }
+  }
+  if (body.summary !== undefined && body.summary !== null) {
+    if (typeof body.summary !== 'string' && (typeof body.summary !== 'object' || Array.isArray(body.summary))) {
+      throw httpError(400, 'summary must be an object or a JSON string.');
+    }
+    values.summary = voicedoc.parseSummary(body.summary);
+  }
+  for (const [field, column] of [['rawResponse', 'raw_response'], ['combinedAudioResponse', 'combined_audio_response'], ['visitSummaryResponse', 'visit_summary_response']]) {
+    const value = optionalObject(body, field);
+    if (value !== undefined) {
+      values[column] = jsonColumn(value);
+    }
+  }
+  if (typeof values.visit_summary === 'string' && values.visit_summary.trim()) {
+    values.visit_summary_at = new Date();
+  }
+  return { chunkId, values, chunks: parseMobileChunks(body.chunks) };
+}
+
+async function saveMobileTranscript(input) {
+  const { chunkId, values, chunks } = parseMobileTranscript(input);
+  await assertEnabled('mobile');
+  const Model = getModel();
+  const existing = plain(await Model.findOne({ where: { chunk_id: chunkId } }));
+  if (existing && existing.source !== 'mobile') {
+    throw httpError(409, 'chunkId already belongs to a non-mobile recording');
+  }
+  let id;
+  let created = false;
+  if (existing) {
+    id = existing.id;
+    await Model.update(values, { where: { id } });
+  } else {
+    const cfg = voicedoc.getConfig();
+    const row = await Model.create({
+      chunks_received: 0,
+      chunks_uploaded: 0,
+      chunks_failed: 0,
+      ...values,
+      language: values.language || cfg.language,
+      source: 'mobile',
+      chunk_id: chunkId,
+    });
+    id = row.id;
+    created = true;
+  }
+  const ChunkModel = getChunkModel();
+  for (const chunk of chunks) {
+    await ChunkModel.upsert({ ...chunk, call_transcript_id: id });
+  }
+  let noteStatus = null;
+  const note = typeof values.visit_summary === 'string' ? values.visit_summary.trim() : '';
+  if (values.status === 'done' && note) {
+    try {
+      await saveNote(plain(await Model.findByPk(id)), values.visit_summary);
+    } catch (err) {
+      logStream('error', `VoiceDoc doctor note for mobile transcript ${id} failed: ${err.message}`, 'VoiceDoc');
+    }
+    const fresh = plain(await Model.findByPk(id));
+    noteStatus = (fresh && fresh.note_status) || null;
+  }
+  return { id, created, noteStatus };
+}
+
 module.exports = {
   getModel,
   setModel,
   getChunkModel,
   setChunkModel,
+  setFeedbackModel,
+  getFeedbackModel,
+  parseFeedback,
+  saveFeedback,
   parseChunkMeta,
   wavDurationMs,
   jsonColumn,
@@ -684,5 +1076,7 @@ module.exports = {
   listTranscripts,
   getTranscript,
   generateVisitSummary,
+  saveNote,
   regenerateVisitSummary,
+  saveMobileTranscript,
 };

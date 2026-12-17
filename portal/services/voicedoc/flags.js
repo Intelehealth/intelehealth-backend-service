@@ -12,6 +12,8 @@ let nextFetchAt = 0;
 let inflight = null;
 let override = null;
 let noteOverride = null;
+let shadowOverride = null;
+let sectionOverride = null;
 
 function toBool(value) {
   if (typeof value === 'boolean') return value;
@@ -43,6 +45,7 @@ function parseFlags(published) {
     record_transcribe_mobile: toBool(voice.record_transcribe_mobile),
     feed_ai_ddx: toBool(voice.feed_ai_ddx),
     autofill_doctor_notes: toBool(voice.autofill_doctor_notes),
+    shadow_mode: toBool(voice.shadow_mode),
   };
 }
 
@@ -100,6 +103,30 @@ async function isNoteAutofillEnabled() {
   return Boolean(flags && flags.section && flags.autofill_doctor_notes === true);
 }
 
+async function isShadowMode() {
+  if (shadowOverride) {
+    return shadowOverride();
+  }
+  const flags = await getFlags();
+  return Boolean(flags && flags.section && flags.shadow_mode === true);
+}
+
+async function isSectionEnabled() {
+  if (sectionOverride) {
+    return sectionOverride();
+  }
+  const flags = await getFlags();
+  return Boolean(flags && flags.section);
+}
+
+function setSectionOverride(fn) {
+  sectionOverride = fn;
+}
+
+function setShadowOverride(fn) {
+  shadowOverride = fn;
+}
+
 function setNoteOverride(fn) {
   noteOverride = fn;
 }
@@ -123,6 +150,10 @@ module.exports = {
   getFlags,
   isRecordingEnabled,
   isNoteAutofillEnabled,
+  isShadowMode,
+  isSectionEnabled,
+  setSectionOverride,
+  setShadowOverride,
   setOverride,
   setNoteOverride,
   reset,

@@ -131,4 +131,23 @@ const regenerateVisitSummary = async (req, res) => {
   }
 };
 
-module.exports = { createSession, uploadChunk, endSession, getByVisit, requireAdmin, listTranscripts, getTranscript, regenerateVisitSummary };
+const saveFeedback = async (req, res) => {
+  try {
+    const userUuid = req.user && req.user.data && req.user.data.userId;
+    const data = await voicedocService.saveFeedback(req.body, userUuid);
+    return res.status(201).json({ success: true, data });
+  } catch (err) {
+    return sendError(res, err, '/voicedoc/feedback');
+  }
+};
+
+const saveMobileTranscript = async (req, res) => {
+  try {
+    const data = await voicedocService.saveMobileTranscript(req.body);
+    return res.status(data.created ? 201 : 200).json({ success: true, data });
+  } catch (err) {
+    return sendError(res, err, '/voicedoc/mobile/transcripts');
+  }
+};
+
+module.exports = { saveFeedback, saveMobileTranscript, createSession, uploadChunk, endSession, getByVisit, requireAdmin, listTranscripts, getTranscript, regenerateVisitSummary };

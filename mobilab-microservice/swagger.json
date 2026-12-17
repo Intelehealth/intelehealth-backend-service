@@ -1950,7 +1950,7 @@
           "Results"
         ],
         "summary": "Get booking results",
-        "description": "Proxies Mobilab. Required Mobilab scope: results:read.",
+        "description": "Proxies Mobilab. Required Mobilab scope: results:read. Each tests[] item has display_value (always a string, e.g. \"4.2\", \"> 13.0\", \"< 100\", \"Negative\"; \"--\" = no result yet): show display_value to patients and doctors and in reports, not value (value is kept for now for backward compatibility).",
         "security": [
           {
             "bearerAuth": []
