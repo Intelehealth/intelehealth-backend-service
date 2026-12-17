@@ -36,6 +36,7 @@ router.use("/appointment", require("./appointment.route"));
 router.use("/turn-appointment", require("./turn-appointment.route"));
 router.use("/insights", require("./insight.route"));
 router.use("/ddx-ttx-overrides", require("./ddx-ttx-override.route"));
+router.use("/doctor-feedback", require("./doctor-feedback.route"));
 router.use("/ai-ddx", require("./ai-ddx.route"));
 router.use("/voicedoc", require("./voicedoc.route"));
 router.use('/auth', require("./auth.route"));
