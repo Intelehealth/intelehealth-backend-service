@@ -142,6 +142,7 @@ export default {
   PrescriptionNotes: {
     Base: '/prescription-notes',
     Get: '/all',
+    Create: '/create',
     UpdateIsEnabled: '/updateIsEnabled/:id',
     UpdateNotes: '/updateNotes/:id',
   },
