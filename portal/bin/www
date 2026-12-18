@@ -37,6 +37,8 @@ if (process.env.NODE_ENV === "prod") {
  */
 require("../handlers/socket")(server);
 require("../services/webrtc.service")();
+// "Video consultation appointment now" popup for doctors (off unless APPOINTMENT_POPUP_ENABLED=true)
+require("../services/appointment-due-popup.service")();
 /**
  * Listen on provided port, on all network interfaces.
  */
