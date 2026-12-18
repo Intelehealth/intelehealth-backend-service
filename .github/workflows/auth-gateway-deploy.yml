@@ -1,263 +1,193 @@
-name: Auth Gateway Deploy
+# Auth Gateway Deploy - Sakshama production
+#
+# Builds the auth-gateway Docker image and deploys it to the Sakshama production host.
+#
+# Triggers:
+#   - push to sakshma_production_master (auth-gateway/** changes)
+#   - workflow_dispatch (manual) with optional architecture override
+#
+# Required secrets:
+#   SAKSHAMA_HOST   SSH hostname/IP
+#   DEV_USER        SSH username
+#   DEV_SSH_KEY     SSH private key
+#
+# Optional repo variable:
+#   SAKSHAMA_ARCH   amd64 | arm64 (skips auto-detection on push)
+
+name: Auth Gateway Deploy - Sakshama
 
 on:
   workflow_dispatch:
     inputs:
-      deploy_dev:
-        description: 'Deploy to DEV host'
-        type: boolean
-        default: true
-      deploy_ttxai:
-        description: 'Deploy to TTXAI host'
-        type: boolean
-        default: false
-      deploy_testturn:
-        description: 'Deploy to TESTTURN host'
-        type: boolean
-        default: false
-      deploy_turn:
-        description: 'Deploy to TURN host'
-        type: boolean
-        default: false
-      deploy_pathqa:
-        description: 'Deploy to PATHQA host'
-        type: boolean
-        default: false
-      deploy_demoai:
-        description: 'Deploy to DEMOAI host'
-        type: boolean
-        default: false
-      deploy_nasstaging:
-        description: 'Deploy to NASSTAGING host'
-        type: boolean
-        default: false
+      arch:
+        description: 'Target server architecture (auto = detect from the server)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - amd64
+          - arm64
   push:
-    branches: [development_master, staging_master, nas_production_master]
+    branches: [sakshma_production_master]
     paths:
       - 'auth-gateway/**'
-      - '.github/workflows/auth-gateway-deploy.yml'
+      - '.github/workflows/auth-gateway-deploy-sakshama.yml'
+
+# New runs queue instead of cancelling an in-flight deploy.
+concurrency:
+  group: auth-gateway-deploy-sakshama
+  cancel-in-progress: false
 
 env:
   DOCKER_IMAGE_NAME: auth-gateway
+  REMOTE_PORT: 22
 
 jobs:
-  prepare-matrix:
+  resolve-arch:
+    if: github.ref == 'refs/heads/sakshma_production_master'
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-      archs: ${{ steps.set-matrix.outputs.archs }}
-      migrations_changed: ${{ steps.check-migrations.outputs.changed }}
+      arch: ${{ steps.arch.outputs.arch }}
+    env:
+      REMOTE_HOST: ${{ secrets.SAKSHAMA_HOST }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
+      TARGET_ARCH: ${{ inputs.arch || vars.SAKSHAMA_ARCH || 'auto' }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Check for migration file changes
-        id: check-migrations
+      - name: Check host secret
         run: |
-          if [ "${{ github.event_name }}" != "push" ]; then
-            echo "changed=true" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
-            echo "changed=true" >> $GITHUB_OUTPUT
-          else
-            git diff --name-only ${{ github.event.before }} ${{ github.sha }} | grep -q "^auth-gateway/migrations/" \
-              && echo "changed=true" >> $GITHUB_OUTPUT \
-              || echo "changed=false" >> $GITHUB_OUTPUT
+          if [ -z "$REMOTE_HOST" ]; then
+            echo "::error::SAKSHAMA_HOST secret is empty or not set; aborting deploy"
+            exit 1
           fi
 
-      - name: Build deployment matrix
-        id: set-matrix
+      - name: Resolve target architecture
+        id: arch
         run: |
-          # Hardcoded architecture mapping. All hosts are amd64 unless listed here.
-          arch_of() {
-            case "$1" in
-              pathqa) echo "arm64" ;;
-              nasprod) echo "amd64" ;;
-              *)      echo "amd64" ;;
+          ARCH="$TARGET_ARCH"
+          if [ "$ARCH" = "auto" ]; then
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+            chmod 600 ~/.ssh/deploy_key
+            ssh-keyscan -p $REMOTE_PORT -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+            MACHINE=$(ssh -i ~/.ssh/deploy_key -p $REMOTE_PORT \
+              -o StrictHostKeyChecking=yes "$REMOTE_USER@$REMOTE_HOST" 'uname -m')
+            rm -f ~/.ssh/deploy_key
+            echo "Server reports: $MACHINE"
+            case "$MACHINE" in
+              x86_64|amd64)  ARCH=amd64 ;;
+              aarch64|arm64) ARCH=arm64 ;;
+              *)
+                echo "::error::Unsupported server architecture: $MACHINE"
+                exit 1
+                ;;
             esac
-          }
-          includes='[]'
-          if [ "${{ github.event_name }}" == "push" ]; then
-            if [ "${{ github.ref }}" == "refs/heads/nas_production_master" ]; then
-              push_envs="nasprod"
-            elif [ "${{ github.ref }}" == "refs/heads/staging_master" ]; then
-              push_envs="nasstaging"
-            else
-              push_envs="dev turn ttxai testturn pathqa demoai"
-            fi
-            for env in $push_envs; do
-              includes=$(echo "$includes" | jq -c --arg env "$env" --arg arch "$(arch_of "$env")" '. += [{"environment":$env,"arch":$arch}]')
-            done
-          else
-            if [ "${{ inputs.deploy_dev }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of dev)" '. += [{"environment":"dev","arch":$arch}]')
-            fi
-            if [ "${{ inputs.deploy_ttxai }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of ttxai)" '. += [{"environment":"ttxai","arch":$arch}]')
-            fi
-            if [ "${{ inputs.deploy_turn }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of turn)" '. += [{"environment":"turn","arch":$arch}]')
-            fi
-            if [ "${{ inputs.deploy_testturn }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of testturn)" '. += [{"environment":"testturn","arch":$arch}]')
-            fi
-            if [ "${{ inputs.deploy_pathqa }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of pathqa)" '. += [{"environment":"pathqa","arch":$arch}]')
-            fi
-            if [ "${{ inputs.deploy_demoai }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of demoai)" '. += [{"environment":"demoai","arch":$arch}]')
-            fi
-            if [ "${{ inputs.deploy_nasstaging }}" == "true" ]; then
-              includes=$(echo "$includes" | jq -c --arg arch "$(arch_of nasstaging)" '. += [{"environment":"nasstaging","arch":$arch}]')
-            fi
           fi
-          archs=$(echo "$includes" | jq -r '.[].arch' | sort -u | paste -sd, -)
-          matrix="{\"include\":$includes}"
-          echo "matrix=$matrix" >> $GITHUB_OUTPUT
-          echo "archs=$archs" >> $GITHUB_OUTPUT
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "Building for $ARCH"
 
   build:
-    runs-on: ubuntu-latest
-    needs: prepare-matrix
-    if: ${{ contains(needs.prepare-matrix.outputs.archs, 'amd64') }}
+    needs: resolve-arch
+    # Build natively on a matching runner (no QEMU emulation). The runner label is
+    # chosen here rather than passed as a job output: GitHub drops any output that
+    # contains a secret's value, and "ubuntu-latest" contains the SSH user "ubuntu".
+    runs-on: ${{ needs.resolve-arch.outputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Build Docker image (amd64)
+      - name: Build Docker image (${{ needs.resolve-arch.outputs.arch }}, native)
         run: |
           docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} ./auth-gateway
           docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > app-image.tar
 
-      - name: Upload amd64 image artifact
+      - name: Upload image artifact
         uses: actions/upload-artifact@v4
         with:
-          name: auth-gateway-image-amd64
-          path: app-image.tar
-          retention-days: 1
-
-  build-arm64:
-    runs-on: ubuntu-24.04-arm
-    needs: prepare-matrix
-    if: ${{ contains(needs.prepare-matrix.outputs.archs, 'arm64') }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Build Docker image (arm64)
-        run: |
-          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} ./auth-gateway
-          docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > app-image.tar
-
-      - name: Upload arm64 image artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: auth-gateway-image-arm64
+          name: auth-gateway-sakshama
           path: app-image.tar
           retention-days: 1
 
   deploy:
-    needs: [prepare-matrix, build, build-arm64]
-    if: |
-      always() &&
-      needs.prepare-matrix.result == 'success' &&
-      !contains(needs.*.result, 'failure') &&
-      !contains(needs.*.result, 'cancelled')
+    needs: [resolve-arch, build]
     runs-on: ubuntu-latest
-    strategy:
-      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
-      fail-fast: false
     env:
-      REMOTE_PORT: 22
       ENV_FILE_PATH: /home/ubuntu/deploy/auth-gateway/.env
       PEM_FOLDER_PATH: /home/ubuntu/deploy/auth-gateway/.pem
-      DEV_HOST: ${{ secrets.DEV_HOST }}
-      TURN_HOST: ${{ secrets.TURN_HOST }}
-      TTXAI_HOST: ${{ secrets.TTXAI_HOST }}
-      TESTTURN_HOST: ${{ secrets.TESTTURN_HOST }}
-      PATHQA_HOST: ${{ secrets.PATHQA_HOST }}
-      DEMOAI_HOST: ${{ secrets.DEMOAI_HOST }}
-      NASSTAGING_HOST: ${{ secrets.NASSTAGING_HOST }}
-      NASPROD_HOST: ${{ secrets.NASPROD_HOST }}
+      REMOTE_HOST: ${{ secrets.SAKSHAMA_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.DEV_SSH_KEY }}
     steps:
-      - name: Resolve host for environment
+      - name: Set up SSH
         run: |
-          case "${{ matrix.environment }}" in
-            dev)  echo "REMOTE_HOST=$DEV_HOST"  >> $GITHUB_ENV ;;
-            ttxai) echo "REMOTE_HOST=$TTXAI_HOST" >> $GITHUB_ENV ;;
-            testturn) echo "REMOTE_HOST=$TESTTURN_HOST" >> $GITHUB_ENV ;;
-            turn) echo "REMOTE_HOST=$TURN_HOST" >> $GITHUB_ENV ;;
-            pathqa) echo "REMOTE_HOST=$PATHQA_HOST" >> $GITHUB_ENV ;;
-            demoai) echo "REMOTE_HOST=$DEMOAI_HOST" >> $GITHUB_ENV ;;
-            nasstaging) echo "REMOTE_HOST=$NASSTAGING_HOST" >> $GITHUB_ENV ;;
-            nasprod) echo "REMOTE_HOST=$NASPROD_HOST" >> $GITHUB_ENV ;;
-            *)    echo "Unknown environment: ${{ matrix.environment }}"; exit 1 ;;
-          esac
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p $REMOTE_PORT -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
 
       - name: Download image artifact
         uses: actions/download-artifact@v4
         with:
-          name: auth-gateway-image-${{ matrix.arch }}
+          name: auth-gateway-sakshama
 
-      - name: Deploy to ${{ matrix.environment }} host
+      - name: Deploy to Sakshama host
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
+          REMOTE_TAR="/tmp/auth-gateway-sakshama-${{ github.run_id }}.tar"
           scp -i ~/.ssh/deploy_key \
-              -o StrictHostKeyChecking=no \
+              -o StrictHostKeyChecking=yes \
               -P $REMOTE_PORT \
               app-image.tar \
-              $REMOTE_USER@$REMOTE_HOST:/tmp/
-
-          ssh -i ~/.ssh/deploy_key \
-              -o StrictHostKeyChecking=no \
+              $REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR
+          # Quoted 'EOF': nothing below is expanded on the runner, so every
+          # shell variable runs on the server. GitHub expressions are still filled in.
+          ssh -T -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
               -p $REMOTE_PORT \
-              $REMOTE_USER@$REMOTE_HOST <<EOF
-            DOCKER_IMAGE_NAME="${{ env.DOCKER_IMAGE_NAME }}"
+              $REMOTE_USER@$REMOTE_HOST <<'EOF'
+            set -euo pipefail
+            NAME="${{ env.DOCKER_IMAGE_NAME }}"
+            SHA="${{ github.sha }}"
             ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
             PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
+            REMOTE_TAR="/tmp/auth-gateway-sakshama-${{ github.run_id }}.tar"
 
-            docker load -i /tmp/app-image.tar
-            rm /tmp/app-image.tar
+            docker load -i "$REMOTE_TAR"
+            rm -f "$REMOTE_TAR"
 
-            docker stop \$DOCKER_IMAGE_NAME || true
-            docker rm \$DOCKER_IMAGE_NAME || true
-
-            if [ ! -f "\$ENV_FILE_PATH" ]; then
-              echo "Error: .env file not found at \$ENV_FILE_PATH"
+            # Validate prerequisites BEFORE touching the running container,
+            # so any failure below leaves the current version serving traffic.
+            if [ ! -f "$ENV_FILE_PATH" ]; then
+              echo "Error: .env file not found at $ENV_FILE_PATH"
+              exit 1
+            fi
+            if [ ! -d "$PEM_FOLDER_PATH" ]; then
+              echo "Error: .pem folder not found at $PEM_FOLDER_PATH"
               exit 1
             fi
 
-            if [ ! -d "\$PEM_FOLDER_PATH" ]; then
-              echo "Error: .pem folder not found at \$PEM_FOLDER_PATH"
-              exit 1
-            fi
-
-            docker ps -a | grep auth-gateway | awk '{print $1}' | xargs -r docker rm -f || true
-
-            fuser -k 3030/tcp || true
-
-            sleep 2
+            # Remove the current container and any leftover auth-gateway containers.
+            docker stop "$NAME" || true
+            docker rm "$NAME" || true
+            docker ps -aq --filter "name=auth-gateway" | xargs -r docker rm -f || true
 
             docker run -d \
-              --name \$DOCKER_IMAGE_NAME \
+              --name "$NAME" \
               --restart unless-stopped \
               -p 0.0.0.0:3030:3030 \
-              --env-file \$ENV_FILE_PATH \
-              -v \$PEM_FOLDER_PATH:/app/.pem \
+              --env-file "$ENV_FILE_PATH" \
+              -v "$PEM_FOLDER_PATH:/app/.pem" \
               --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
-              \$DOCKER_IMAGE_NAME:${{ github.sha }}
+              "$NAME:$SHA"
 
-            docker image prune -f
-            echo "Auth-gateway deployment to ${{ matrix.environment }} completed successfully"
+            # Remove older auth-gateway:<sha> images (prune -f alone never removes tagged images)
+            docker images "$NAME" --format '{{.Repository}}:{{.Tag}}' | grep -vx "$NAME:$SHA" | xargs -r docker rmi || true
+            docker image prune -f || true
+
+            echo "Auth-gateway deployment to Sakshama completed successfully"
           EOF
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
