@@ -277,8 +277,14 @@ module.exports = (function () {
         });
         appointmentVisitIds = data.map(i=>i.visitUuid);
       }
+      // Turn ends a visit right after its prescription is shared, which makes its status
+      // "Ended Visit" instead of "Completed Visit". Follow-up visits on Turn therefore count
+      // both, so they still reach the follow-up list and the 9:50 WhatsApp reminder.
+      const statuses = isFollowUp && process.env.IS_TURN_SERVER === 'true'
+        ? [type, Constant.VISIT_TYPES.ENDED]
+        : [type];
       return Array.isArray(visits)
-        ? visits.filter((v) => v?.Status === type && matchesEffectiveSpeciality(v, speciality, isFollowUp) && !appointmentVisitIds.includes(v.uuid)).map((v) => v?.visit_id)
+        ? visits.filter((v) => statuses.includes(v?.Status) && matchesEffectiveSpeciality(v, speciality, isFollowUp) && !appointmentVisitIds.includes(v.uuid)).map((v) => v?.visit_id)
         : [];
     }
   };
