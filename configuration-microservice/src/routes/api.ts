@@ -667,6 +667,13 @@ prescriptionNotesRouter.get(
   PrescriptionNotesRoutes.getAll,
 );
 
+// Add a specialty with its notes
+prescriptionNotesRouter.post(
+  Paths.PrescriptionNotes.Create,
+  validate(['specialty', 'string', 'body'], ['notes', 'object', 'body']),
+  PrescriptionNotesRoutes.create,
+);
+
 // Toggle is_enabled for a specialty
 prescriptionNotesRouter.put(
   Paths.PrescriptionNotes.UpdateIsEnabled,
