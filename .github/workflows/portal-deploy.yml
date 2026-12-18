@@ -53,7 +53,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       arch: ${{ steps.arch.outputs.arch }}
-      os: ${{ steps.arch.outputs.os }}
     env:
       REMOTE_HOST: ${{ secrets.SAKSHAMA_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
@@ -89,15 +88,15 @@ jobs:
                 ;;
             esac
           fi
-          # Build natively on a matching runner (no QEMU emulation).
-          if [ "$ARCH" = "arm64" ]; then OS=ubuntu-24.04-arm; else OS=ubuntu-latest; fi
           echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
-          echo "os=$OS" >> "$GITHUB_OUTPUT"
-          echo "Building for $ARCH on $OS"
+          echo "Building for $ARCH"
 
   build:
     needs: resolve-arch
-    runs-on: ${{ needs.resolve-arch.outputs.os }}
+    # Build natively on a matching runner (no QEMU emulation). The runner label is
+    # chosen here rather than passed as a job output: GitHub drops any output that
+    # contains a secret's value, and "ubuntu-latest" contains the SSH user "ubuntu".
+    runs-on: ${{ needs.resolve-arch.outputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
