@@ -4,6 +4,7 @@ const { logStream } = require("../logger/index");
 const {
   getUserAppointmentSlots,
   bookAppointment,
+  getDoctorAvailability,
 } = require("../services/turn-appointment.service");
 
 module.exports = (function () {
@@ -105,6 +106,24 @@ module.exports = (function () {
       logResponse(tag, payload);
       logStream("error", error.message);
       res.json(payload);
+    }
+  };
+
+  /**
+   * Admin "Doctor Availability" page: every doctor's time ranges and booked
+   * appointments for one day. Query: date (DD/MM/YYYY), speciality (optional).
+   */
+  this.getDoctorAvailability = async (req, res, next) => {
+    try {
+      logStream("debug", "API calling", "Get Doctor Availability");
+      if (validateParams(req.query, [{ key: "date", type: "string" }])) {
+        const { date, speciality = null } = req.query;
+        const data = await getDoctorAvailability({ date, speciality });
+        res.json({ status: true, data });
+      }
+    } catch (error) {
+      logStream("error", error.message);
+      next(error);
     }
   };
 
