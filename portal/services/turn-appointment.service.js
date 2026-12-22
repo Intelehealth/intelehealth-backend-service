@@ -398,5 +398,144 @@ module.exports = (function () {
     };
   };
 
+  /**
+   * Doctor availability for one day, for the admin "Doctor Availability" page.
+   * Every doctor scheduled that day (or with a booking that day) with their
+   * time ranges, the appointments booked in them and slot counts.
+   * @param {string} date - DD/MM/YYYY or YYYY-MM-DD
+   * @param {string} [speciality] - Optional speciality filter
+   */
+  this.getDoctorAvailability = async ({ date, speciality = null }) => {
+    logStream("debug", "Turn Appointment Service", "Get Doctor Availability");
+    const normDate = normalizeDate(date);
+    const day = moment(normDate, DATE_FORMAT);
+
+    const parseJson = (value, fallback) => {
+      if (typeof value !== "string") return value == null ? fallback : value;
+      try {
+        return JSON.parse(value);
+      } catch (e) {
+        return fallback;
+      }
+    };
+    const toMinutes = (time) => {
+      const m = moment(time, TIME_FORMAT);
+      return m.isValid() ? m.hours() * 60 + m.minutes() : null;
+    };
+
+    const scheduleWhere = { year: day.format("YYYY") };
+    if (speciality) scheduleWhere.speciality = speciality;
+    const appointmentWhere = { slotDate: normDate, status: Constant.BOOKED };
+    if (speciality) appointmentWhere.speciality = speciality;
+
+    const [schedules, appointments, setting] = await Promise.all([
+      Schedule.findAll({ where: scheduleWhere, raw: true }),
+      Appointment.findAll({
+        where: appointmentWhere,
+        attributes: [
+          "id", "userUuid", "drName", "speciality", "slotDate", "slotTime", "slotJsDate",
+          "slotDuration", "slotDurationUnit", "patientName", "openMrsId", "visitUuid",
+        ],
+        order: [[Constant.SLOT_JS_DATE, "ASC"]],
+        raw: true,
+      }),
+      Setting.findOne({ where: {}, raw: true }),
+    ]);
+
+    // Same slot length and gap patients are offered on Turn (see computeOpenSlots).
+    const SLOT_DURATION = setting && setting.slotDuration ? setting.slotDuration : 30;
+    const SLOT_GAP = 5;
+    const SLOT_DURATION_UNIT =
+      setting && setting.slotDurationUnit ? setting.slotDurationUnit : "minutes";
+    const days = [{ day: day.format("dddd"), date: normDate, normDate }];
+
+    const doctors = new Map();
+    const getDoctor = (userUuid, drName, docSpeciality) => {
+      if (!doctors.has(userUuid)) {
+        doctors.set(userUuid, {
+          userUuid,
+          drName: withDoctorPrefix(drName),
+          speciality: docSpeciality,
+          ranges: [],
+          slotTimes: new Set(),
+          appointments: [],
+        });
+      }
+      return doctors.get(userUuid);
+    };
+
+    schedules.forEach((schedule) => {
+      const daysOff = parseJson(schedule.daysOff, []);
+      if (Array.isArray(daysOff) && daysOff.includes(normDate)) return;
+
+      const slotSchedule = parseJson(schedule.slotSchedule, []);
+      if (!Array.isArray(slotSchedule)) return;
+      const ranges = slotSchedule.filter(
+        (s) => s && s.startTime && s.endTime && s.date &&
+          moment(s.date).format(DATE_FORMAT) === normDate
+      );
+      if (!ranges.length) return;
+
+      const doctor = getDoctor(schedule.userUuid, schedule.drName, schedule.speciality);
+      ranges.forEach(({ startTime, endTime }) => {
+        const startMinutes = toMinutes(startTime);
+        const endMinutes = toMinutes(endTime);
+        if (startMinutes === null || endMinutes === null || endMinutes <= startMinutes) return;
+        const duplicate = doctor.ranges.some(
+          (r) => r.startMinutes === startMinutes && r.endMinutes === endMinutes
+        );
+        if (!duplicate) doctor.ranges.push({ startTime, endTime, startMinutes, endMinutes });
+      });
+
+      getMonthSlots({ schedule, days, SLOT_DURATION, SLOT_GAP, SLOT_DURATION_UNIT })
+        .forEach((slot) => doctor.slotTimes.add(slot.slotTime));
+    });
+
+    // A booking whose doctor has no schedule row for the day is still listed.
+    appointments.forEach((apnmt) => {
+      getDoctor(apnmt.userUuid, apnmt.drName, apnmt.speciality).appointments.push({
+        ...apnmt,
+        drName: withDoctorPrefix(apnmt.drName),
+      });
+    });
+
+    const list = [...doctors.values()]
+      .map(({ slotTimes, ...doctor }) => {
+        doctor.ranges.sort((a, b) => a.startMinutes - b.startMinutes);
+        const totalSlots = slotTimes.size;
+        const bookedSlots = doctor.appointments.length;
+        return {
+          ...doctor,
+          totalSlots,
+          bookedSlots,
+          availableSlots: Math.max(totalSlots - bookedSlots, 0),
+        };
+      })
+      .sort((a, b) => {
+        const aStart = a.ranges.length ? a.ranges[0].startMinutes : 24 * 60;
+        const bStart = b.ranges.length ? b.ranges[0].startMinutes : 24 * 60;
+        return aStart - bStart || String(a.drName).localeCompare(String(b.drName));
+      });
+
+    const summary = list.reduce(
+      (acc, d) => {
+        acc.totalSlots += d.totalSlots;
+        acc.bookedSlots += d.bookedSlots;
+        acc.availableSlots += d.availableSlots;
+        return acc;
+      },
+      { doctors: list.length, totalSlots: 0, bookedSlots: 0, availableSlots: 0 }
+    );
+
+    logStream("debug", "Success", "Get Doctor Availability");
+    return {
+      date: normDate,
+      slotDuration: SLOT_DURATION,
+      slotDurationUnit: SLOT_DURATION_UNIT,
+      summary,
+      doctors: list,
+    };
+  };
+
   return this;
 })();
