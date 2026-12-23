@@ -36,7 +36,7 @@ on:
     branches: [sakshma_production_master]
     paths:
       - 'cron-microservice/**'
-      - '.github/workflows/cron-microservice-deploy.yml'
+      - '.github/workflows/cron-microservice-deploy-sakshama.yml'
 
 # New runs queue instead of cancelling an in-flight deploy.
 concurrency:
