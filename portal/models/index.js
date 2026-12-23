@@ -3,6 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const Sequelize = require("sequelize");
+const { parseJsonColumnsOnRead } = require("../handlers/json-columns");
 const basename = path.basename(__filename);
 const db = {};
 
@@ -50,6 +51,8 @@ Object.keys(db).forEach((modelName) => {
     db[modelName].associate(db);
   }
 });
+
+parseJsonColumnsOnRead(Object.values(db));
 
 db.sequelize = sequelize;
 db.Sequelize = Sequelize;
