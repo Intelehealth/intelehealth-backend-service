@@ -1,5 +1,6 @@
 "use strict";
 const { Model } = require("sequelize");
+const { restoreEscapedTags } = require("../handlers/escaped-tags");
 module.exports = (sequelize, DataTypes) => {
   class obs extends Model {
     /**
@@ -37,7 +38,12 @@ module.exports = (sequelize, DataTypes) => {
       value_datetime: DataTypes.DATE,
       value_numeric: DataTypes.DOUBLE,
       value_modifier: DataTypes.STRING,
-      value_text: DataTypes.TEXT,
+      value_text: {
+        type: DataTypes.TEXT,
+        get() {
+          return restoreEscapedTags(this.getDataValue("value_text"));
+        },
+      },
       value_complex: DataTypes.STRING,
       comments: DataTypes.STRING,
       creator: DataTypes.INTEGER,
