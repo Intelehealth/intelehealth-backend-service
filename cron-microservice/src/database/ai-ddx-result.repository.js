@@ -19,6 +19,7 @@ const VISIT_PAYLOAD_QUERY = `SELECT
     et.name AS encounter_type_name,
     c.uuid AS concept_uuid,
     cn.name AS concept_name,
+    cn.locale,
     cn.locale_preferred,
     cn.concept_name_type
   FROM visit v
@@ -52,6 +53,7 @@ const buildVisitRow = (flatRows) => {
     if (row.concept_name != null) {
       obsById.get(row.obs_id).concept.names.push({
         name: row.concept_name,
+        locale: row.locale,
         locale_preferred: row.locale_preferred,
         concept_name_type: row.concept_name_type,
       });

@@ -188,3 +188,45 @@ test("a failure with a JSON payload records the request payload as a string", as
   assert.equal(typeof params.request_payload, "string");
   assert.equal(params.request_payload, JSON.stringify(summaryObj));
 });
+
+const vitalRow = (names) => names.map(([concept_name, locale, locale_preferred, concept_name_type]) => ({
+  ...visitRows[0], obs_id: 2, value_text: null, value_numeric: 64, encounter_type_name: "Vitals",
+  concept_name, locale, locale_preferred, concept_name_type,
+}));
+
+const payloadFor = async (t, names) => {
+  t.mock.method(aiMiddleware, "ddx", async () => { throw new Error("stop"); });
+  const { params } = await failOnce(t, { visit: [...visitRows, ...vitalRow(names)] });
+  return params.request_payload;
+};
+
+test("vitals use the English concept name when another locale is preferred and comes first", async (t) => {
+  const payload = await payloadFor(t, [
+    ["Poids (kg)", "fr", 1, "FULLY_SPECIFIED"],
+    ["WT", "en", 0, "SHORT"],
+    ["Weight (kg)", "en", 1, "FULLY_SPECIFIED"],
+  ]);
+  assert.match(payload, /Weight \(kg\): 64/);
+  assert.doesNotMatch(payload, /Poids/);
+});
+
+test("a regional English name is used when there is no plain English name", async (t) => {
+  const payload = await payloadFor(t, [
+    ["Poids (kg)", "fr", 1, "FULLY_SPECIFIED"],
+    ["Weight (kg)", "en_GB", 0, "FULLY_SPECIFIED"],
+  ]);
+  assert.match(payload, /Weight \(kg\): 64/);
+});
+
+test("a concept without any English name keeps its preferred name", async (t) => {
+  const payload = await payloadFor(t, [["Poids (kg)", "fr", 1, "FULLY_SPECIFIED"]]);
+  assert.match(payload, /Poids \(kg\): 64/);
+});
+
+test("names without a locale keep the previous choice", async (t) => {
+  const payload = await payloadFor(t, [
+    ["WT", null, 0, "SHORT"],
+    ["Weight (kg)", undefined, 1, "FULLY_SPECIFIED"],
+  ]);
+  assert.match(payload, /Weight \(kg\): 64/);
+});
