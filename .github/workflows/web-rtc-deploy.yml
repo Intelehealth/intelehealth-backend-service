@@ -194,6 +194,7 @@ jobs:
             docker run -d \
               --name "$NAME" \
               --restart unless-stopped \
+              --network openmrs_v3_network \
               -p 0.0.0.0:3000:3000 \
               --env-file "$ENV_FILE_PATH" \
               -v "$PEM_FOLDER_PATH:/app/.pem" \
