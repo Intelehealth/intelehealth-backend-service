@@ -65,7 +65,12 @@ const genderLabel = (gender) => {
 };
 
 const conceptDisplay = (obsRow) => {
-  const names = obsRow?.concept?.names || [];
+  const allNames = obsRow?.concept?.names || [];
+  const english = [
+    allNames.filter((n) => n.locale === 'en'),
+    allNames.filter((n) => typeof n.locale === 'string' && /^en[_-]/i.test(n.locale)),
+  ].find((group) => group.length);
+  const names = english || allNames;
   const preferred = names.find((n) => n.locale_preferred) || names.find((n) => n.concept_name_type === 'FULLY_SPECIFIED');
   return (preferred || names[0])?.name || '';
 };
