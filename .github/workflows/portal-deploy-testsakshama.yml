@@ -56,7 +56,7 @@ jobs:
     env:
       REMOTE_HOST: ${{ secrets.TESTSAKSHAMA_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
-      SSH_PRIVATE_KEY: ${{ secrets.N_DEV_SSH_KEY }}
+      SSH_PRIVATE_KEY: ${{ secrets.N_SSH_PRIVATE_KEY }}
       TARGET_ARCH: ${{ inputs.arch || vars.SAKSHAMA_ARCH || 'auto' }}
     steps:
       - name: Check host secret
