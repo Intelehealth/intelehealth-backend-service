@@ -1,4 +1,4 @@
-# Portal Deploy - Sakshama Test
+# Portal Deploy - Test Sakshama
 #
 # Builds the portal Docker image and deploys it to the Sakshamatest host.
 #
@@ -12,12 +12,12 @@
 #   3. deploy        Downloads the artifact and swaps the container on the server
 #
 # Required secrets:
-#   SAKSHAMA_HOST   SSH hostname/IP
-#   DEV_USER        SSH username
-#   DEV_SSH_KEY     SSH private key
+#   TESTSAKSHAMA_HOST   SSH hostname/IP
+#   DEV_USER            SSH username
+#   N_DEV_SSH_KEY       SSH private key
 #
 # Optional repo variable:
-#   SAKSHAMA_ARCH   amd64 | arm64 (skips auto-detection on push)
+#   SAKSHAMA_ARCH       amd64 | arm64 (skips auto-detection on push)
 
 name: Portal Deploy - Sakshama
 
@@ -62,7 +62,7 @@ jobs:
       - name: Check host secret
         run: |
           if [ -z "$REMOTE_HOST" ]; then
-            echo "::error::SAKSHAMA_HOST secret is empty or not set; aborting deploy"
+            echo "::error::TESTSAKSHAMA_HOST secret is empty or not set; aborting deploy"
             exit 1
           fi
 
@@ -133,7 +133,7 @@ jobs:
     env:
       ENV_FILE_PATH: /home/ubuntu/deploy/portal/.env
       PEM_FOLDER_PATH: /home/ubuntu/deploy/portal/.pem
-      REMOTE_HOST: ${{ secrets.TESTAKSHAMA_HOST }}
+      REMOTE_HOST: ${{ secrets.TESTSAKSHAMA_HOST }}
       REMOTE_USER: ${{ secrets.DEV_USER }}
       SSH_PRIVATE_KEY: ${{ secrets.N_DEV_SSH_KEY }}
     steps:
