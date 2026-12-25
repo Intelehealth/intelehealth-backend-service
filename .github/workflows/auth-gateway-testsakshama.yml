@@ -134,7 +134,7 @@ jobs:
 
       - name: Deploy to Sakshama host
         run: |
-          REMOTE_TAR="/tmp/auth-gateway-sakshama-${{ github.run_id }}.tar"
+          REMOTE_TAR="/tmp/auth-gateway-testsakshama-${{ github.run_id }}.tar"
           scp -i ~/.ssh/deploy_key \
               -o StrictHostKeyChecking=yes \
               -P $REMOTE_PORT \
