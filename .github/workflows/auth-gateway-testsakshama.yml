@@ -1,0 +1,194 @@
+# Auth Gateway Deploy - Sakshama Test
+#
+# Builds the auth-gateway Docker image and deploys it to the Sakshama Test host.
+#
+# Triggers:
+#   - push to sakshma_production_master (auth-gateway/** changes)
+#   - workflow_dispatch (manual) with optional architecture override
+#
+# Required secrets:
+#   TESTSAKSHAMA_HOST   SSH hostname/IP
+#   DEV_USER        SSH username
+#   N_SSH_PRIVATE_KEY     SSH private key
+#
+# Optional repo variable:
+#   SAKSHAMA_ARCH   amd64 | arm64 (skips auto-detection on push)
+
+name: Auth Gateway Deploy - Test Sakshama
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Target server architecture (auto = detect from the server)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - amd64
+          - arm64
+  push:
+    branches: [sakshma_production_master]
+    paths:
+      - 'auth-gateway/**'
+      - '.github/workflows/auth-gateway-deploy-sakshama.yml'
+
+# New runs queue instead of cancelling an in-flight deploy.
+concurrency:
+  group: auth-gateway-deploy-testsakshama
+  cancel-in-progress: false
+
+env:
+  DOCKER_IMAGE_NAME: auth-gateway
+  REMOTE_PORT: 22
+
+jobs:
+  resolve-arch:
+    if: github.ref == 'refs/heads/sakshma_production_master'
+    runs-on: ubuntu-latest
+    outputs:
+      arch: ${{ steps.arch.outputs.arch }}
+    env:
+      REMOTE_HOST: ${{ secrets.TESTSAKSHAMA_HOST }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.N_SSH_PRIVATE_KEY }}
+      TARGET_ARCH: ${{ inputs.arch || vars.SAKSHAMA_ARCH || 'auto' }}
+    steps:
+      - name: Check host secret
+        run: |
+          if [ -z "$REMOTE_HOST" ]; then
+            echo "::error::SAKSHAMA_HOST secret is empty or not set; aborting deploy"
+            exit 1
+          fi
+
+      - name: Resolve target architecture
+        id: arch
+        run: |
+          ARCH="$TARGET_ARCH"
+          if [ "$ARCH" = "auto" ]; then
+            mkdir -p ~/.ssh && chmod 700 ~/.ssh
+            printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+            chmod 600 ~/.ssh/deploy_key
+            ssh-keyscan -p $REMOTE_PORT -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+            MACHINE=$(ssh -i ~/.ssh/deploy_key -p $REMOTE_PORT \
+              -o StrictHostKeyChecking=yes "$REMOTE_USER@$REMOTE_HOST" 'uname -m')
+            rm -f ~/.ssh/deploy_key
+            echo "Server reports: $MACHINE"
+            case "$MACHINE" in
+              x86_64|amd64)  ARCH=amd64 ;;
+              aarch64|arm64) ARCH=arm64 ;;
+              *)
+                echo "::error::Unsupported server architecture: $MACHINE"
+                exit 1
+                ;;
+            esac
+          fi
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "Building for $ARCH"
+
+  build:
+    needs: resolve-arch
+    # Build natively on a matching runner (no QEMU emulation). The runner label is
+    # chosen here rather than passed as a job output: GitHub drops any output that
+    # contains a secret's value, and "ubuntu-latest" contains the SSH user "ubuntu".
+    runs-on: ${{ needs.resolve-arch.outputs.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build Docker image (${{ needs.resolve-arch.outputs.arch }}, native)
+        run: |
+          docker build -t $DOCKER_IMAGE_NAME:${{ github.sha }} ./auth-gateway
+          docker save $DOCKER_IMAGE_NAME:${{ github.sha }} > app-image.tar
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auth-gateway-testsakshama
+          path: app-image.tar
+          retention-days: 1
+
+  deploy:
+    needs: [resolve-arch, build]
+    runs-on: ubuntu-latest
+    env:
+      ENV_FILE_PATH: /home/ubuntu/deploy/auth-gateway/.env
+      PEM_FOLDER_PATH: /home/ubuntu/deploy/auth-gateway/.pem
+      REMOTE_HOST: ${{ secrets.TESTSAKSHAMA_HOST }}
+      REMOTE_USER: ${{ secrets.DEV_USER }}
+      SSH_PRIVATE_KEY: ${{ secrets.N_SSH_PRIVATE_KEY }}
+    steps:
+      - name: Set up SSH
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p $REMOTE_PORT -H "$REMOTE_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: auth-gateway-testsakshama
+
+      - name: Deploy to Sakshama host
+        run: |
+          REMOTE_TAR="/tmp/auth-gateway-sakshama-${{ github.run_id }}.tar"
+          scp -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
+              -P $REMOTE_PORT \
+              app-image.tar \
+              $REMOTE_USER@$REMOTE_HOST:$REMOTE_TAR
+          # Quoted 'EOF': nothing below is expanded on the runner, so every
+          # shell variable runs on the server. GitHub expressions are still filled in.
+          ssh -T -i ~/.ssh/deploy_key \
+              -o StrictHostKeyChecking=yes \
+              -p $REMOTE_PORT \
+              $REMOTE_USER@$REMOTE_HOST <<'EOF'
+            set -euo pipefail
+            NAME="${{ env.DOCKER_IMAGE_NAME }}"
+            SHA="${{ github.sha }}"
+            ENV_FILE_PATH="${{ env.ENV_FILE_PATH }}"
+            PEM_FOLDER_PATH="${{ env.PEM_FOLDER_PATH }}"
+            REMOTE_TAR="/tmp/auth-gateway-testsakshama-${{ github.run_id }}.tar"
+
+            docker load -i "$REMOTE_TAR"
+            rm -f "$REMOTE_TAR"
+
+            # Validate prerequisites BEFORE touching the running container,
+            # so any failure below leaves the current version serving traffic.
+            if [ ! -f "$ENV_FILE_PATH" ]; then
+              echo "Error: .env file not found at $ENV_FILE_PATH"
+              exit 1
+            fi
+            if [ ! -d "$PEM_FOLDER_PATH" ]; then
+              echo "Error: .pem folder not found at $PEM_FOLDER_PATH"
+              exit 1
+            fi
+
+            # Remove the current container and any leftover auth-gateway containers.
+            docker stop "$NAME" || true
+            docker rm "$NAME" || true
+            docker ps -aq --filter "name=auth-gateway" | xargs -r docker rm -f || true
+
+            docker run -d \
+              --name "$NAME" \
+              --restart unless-stopped \
+              --network openmrs_v3_network \
+              -p 0.0.0.0:3030:3030 \
+              --env-file "$ENV_FILE_PATH" \
+              -v "$PEM_FOLDER_PATH:/app/.pem" \
+              --mount type=bind,src=/etc/letsencrypt,dst=/etc/letsencrypt,ro \
+              "$NAME:$SHA"
+
+            # Remove older auth-gateway:<sha> images (prune -f alone never removes tagged images)
+            docker images "$NAME" --format '{{.Repository}}:{{.Tag}}' | grep -vx "$NAME:$SHA" | xargs -r docker rmi || true
+            docker image prune -f || true
+
+            echo "Auth-gateway deployment to Test Sakshama completed successfully"
+          EOF
+
+      - name: Clean up SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
