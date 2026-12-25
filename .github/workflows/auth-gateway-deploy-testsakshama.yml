@@ -31,7 +31,7 @@ on:
     branches: [sakshma_production_master]
     paths:
       - 'auth-gateway/**'
-      - '.github/workflows/auth-gateway-deploy-sakshama.yml'
+      - '.github/workflows/auth-gateway-deploy-testsakshama.yml'
 
 # New runs queue instead of cancelling an in-flight deploy.
 concurrency:
