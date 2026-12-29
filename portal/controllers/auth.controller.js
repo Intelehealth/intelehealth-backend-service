@@ -143,10 +143,10 @@ module.exports = (function () {
     try {
       logStream('debug', 'API call', 'Reset Password');
       const { userUuid } = req.params;
-      const { newPassword } = req.body;
+      const { newPassword, resetToken } = req.body;
 
-      if (userUuid && newPassword) {
-        const data = await resetPassword(userUuid, newPassword);
+      if (userUuid && newPassword && resetToken) {
+        const data = await resetPassword(userUuid, resetToken, newPassword);
         logStream('debug', 'Reset Password Success', 'Reset Password');
         RES(
           res,

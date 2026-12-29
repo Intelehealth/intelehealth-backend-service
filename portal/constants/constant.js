@@ -101,5 +101,7 @@ module.exports = {
         "Referral", 
         "Close Call without Completion", 
         "Reschedule/Repeat Internally"
-    ]
+    ],
+    // Concept of the PDF obs a doctor uploads to a visit (ABDM_DOCTOR_DOCUMENT in the doctor webapp)
+    DOCTOR_DOCUMENT_CONCEPT_UUID: '173ff1b6-8bc0-4d2f-b273-1fcf0c5c9454'
 }

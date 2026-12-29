@@ -1,9 +1,10 @@
 const express = require('express');
 const fetch = require('node-fetch'); // or use global fetch in Node 18+
 const { URLSearchParams } = require('url');
+const authMiddleware = require('../middleware/auth');
 const router = express.Router();
 
-router.post('/click2call', async (req, res) => {
+router.post('/click2call', authMiddleware, async (req, res) => {
   try {
     const { caller, receiver, custom, retry = '0', notes } = req.body;
     // Basic input validation

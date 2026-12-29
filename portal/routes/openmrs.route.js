@@ -3,8 +3,6 @@ const router = express.Router();
 const {
   getVisitCounts,
   getFollowUpVisit,
-  forgetPasswordSendOtp,
-  forgetPasswordResetPassword,
   getAwaitingVisits,
   getPriorityVisits,
   getInProgressVisits,
@@ -18,11 +16,6 @@ const { getSummary: getAchievementSummary } = require("../controllers/achievemen
 
 router.get("/getVisitCounts", [authMiddleware, getVisitCounts]);
 router.get("/getFollowUpVisit/:providerId", [authMiddleware, getFollowUpVisit]);
-router.post("/forgetPassword/requestOtp", forgetPasswordSendOtp);
-router.post(
-  "/forgetPassword/resetPassword/:userUuid",
-  forgetPasswordResetPassword
-);
 
 /**
  * Visit APIs
