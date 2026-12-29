@@ -6,11 +6,16 @@ const functions = require("../handlers/functions");
 const moment = require("moment");
 const otpGenerator = require("otp-generator");
 const fs = require("fs");
+const crypto = require("crypto");
 const { MESSAGE } = require("../constants/messages");
 const Constant = require("../constants/constant");
 
 // Time (in seconds) for which an OTP stays valid, for every OTP purpose
 const OTP_VALIDITY_SECONDS = 180;
+// Time (in seconds) the user has to set a new password after verifying the forgot-password OTP
+const RESET_TOKEN_VALIDITY_SECONDS = 600;
+// Stored in user_settings.otp in place of the OTP once it is verified, so it can never match a typed OTP
+const RESET_TOKEN_PREFIX = "RESET:";
 
 module.exports = (function () {
   /**
@@ -53,6 +58,14 @@ module.exports = (function () {
   const clearOtp = async function (user) {
     user.otp = null;
     await user.save();
+  };
+
+  /**
+     * Hash a reset token the way it is stored in user_settings.otp
+     * @param { string } resetToken - Reset token given to the user
+     */
+  const hashResetToken = function (resetToken) {
+    return RESET_TOKEN_PREFIX + crypto.createHash("sha256").update(resetToken).digest("hex");
   };
 
   /**
@@ -129,30 +142,36 @@ module.exports = (function () {
      * @param { string } dataFor - Data for which operation like username, password or verification.
      */
   const getUserData = async function (phoneNumber, email, username, dataFor) {
-    let query;
+    let query, replacements;
     switch (dataFor) {
       case "username":
-        query = `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName, p.provider_id, p.person_id, u.username, u.uuid FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id LEFT JOIN users u ON u.person_id = p.person_id WHERE (pat.name = 'emailId' OR pat.name = 'phoneNumber') AND pa.value_reference = '${phoneNumber || email}' AND p.retired = 0 AND u.retired = 0 AND pa.voided = false`;
+        query = `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName, p.provider_id, p.person_id, u.username, u.uuid FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id LEFT JOIN users u ON u.person_id = p.person_id WHERE (pat.name = 'emailId' OR pat.name = 'phoneNumber') AND pa.value_reference = ? AND p.retired = 0 AND u.retired = 0 AND pa.voided = false`;
+        replacements = [String(phoneNumber || email)];
         break;
 
       case "password":
         if (username) {
-          query = `SELECT u.username, u.system_id, u.uuid AS userUuid, p.uuid AS providerUuid, u.person_id, p.provider_id FROM users u LEFT JOIN provider p ON p.person_id = u.person_id WHERE u.username = '${username}' OR u.system_id = '${username}' AND p.retired = 0 AND u.retired = 0;`;
+          query = `SELECT u.username, u.system_id, u.uuid AS userUuid, p.uuid AS providerUuid, u.person_id, p.provider_id FROM users u LEFT JOIN provider p ON p.person_id = u.person_id WHERE (u.username = ? OR u.system_id = ?) AND p.retired = 0 AND u.retired = 0;`;
+          replacements = [String(username), String(username)];
         } else if (phoneNumber || email) {
-          query = `SELECT u.username, u.system_id, u.uuid AS userUuid, p.uuid AS providerUuid, u.person_id, p.provider_id FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id LEFT JOIN users u ON u.person_id = p.person_id WHERE (pat.name = 'emailId' OR pat.name = 'phoneNumber') AND pa.value_reference = '${phoneNumber || email}' AND p.retired = 0 AND u.retired = 0 AND pa.voided = false`;
+          query = `SELECT u.username, u.system_id, u.uuid AS userUuid, p.uuid AS providerUuid, u.person_id, p.provider_id FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id LEFT JOIN users u ON u.person_id = p.person_id WHERE (pat.name = 'emailId' OR pat.name = 'phoneNumber') AND pa.value_reference = ? AND p.retired = 0 AND u.retired = 0 AND pa.voided = false`;
+          replacements = [String(phoneNumber || email)];
         }
         break;
 
       case "verification":
-        query = `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName, p.provider_id, p.person_id, u.username, u.uuid FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id LEFT JOIN users u ON u.person_id = p.person_id WHERE (pat.name = 'emailId' OR pat.name = 'phoneNumber') AND pa.value_reference = '${phoneNumber || email}' AND (u.username = '${username}' OR u.system_id = '${username}') AND p.retired = 0 AND u.retired = 0 AND pa.voided = false`;
+        query = `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName, p.provider_id, p.person_id, u.username, u.uuid FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id LEFT JOIN users u ON u.person_id = p.person_id WHERE (pat.name = 'emailId' OR pat.name = 'phoneNumber') AND pa.value_reference = ? AND (u.username = ? OR u.system_id = ?) AND p.retired = 0 AND u.retired = 0 AND pa.voided = false`;
+        replacements = [String(phoneNumber || email), String(username), String(username)];
         break;
 
       default:
         break;
     }
 
+    if (!query) return [];
+
     const data = await new Promise((resolve, reject) => {
-      openMrsDB.query(query, (err, results, fields) => {
+      openMrsDB.query(query, replacements, (err, results, fields) => {
         if (err) reject(err);
         resolve(results);
       });
@@ -161,6 +180,23 @@ module.exports = (function () {
     });
 
     return data;
+  };
+
+  /**
+     * Get phoneNumber, email and countryCode attributes of a provider
+     * @param { number } providerId - Provider id
+     */
+  const getProviderContactAttributes = async function (providerId) {
+    return new Promise((resolve, reject) => {
+      openMrsDB.query(
+        `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pat.provider_attribute_type_id = pa.attribute_type_id WHERE pa.provider_id = ? AND (pat.name = 'emailId' OR pat.name = 'phoneNumber' OR pat.name = 'countryCode') AND pa.voided = false`,
+        [providerId],
+        (err, results, fields) => {
+          if (err) reject(err);
+          resolve(results);
+        }
+      );
+    });
   };
 
   /**
@@ -223,17 +259,7 @@ module.exports = (function () {
           };
         } else {
           // Get phoneNumber and email of the user
-          attributes = await new Promise((resolve, reject) => {
-            openMrsDB.query(
-              `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pat.provider_attribute_type_id = pa.attribute_type_id WHERE pa.provider_id = ${data[0].provider_id} AND (pat.name = 'emailId' OR pat.name = 'phoneNumber' OR pat.name = 'countryCode') AND pa.voided = false`,
-              (err, results, fields) => {
-                if (err) reject(err);
-                resolve(results);
-              }
-            );
-          }).catch((err) => {
-            throw err;
-          });
+          attributes = await getProviderContactAttributes(data[0].provider_id);
 
           if (attributes.length) {
             for (const element of attributes) {
@@ -289,8 +315,6 @@ module.exports = (function () {
               success: true,
               message: MESSAGE.AUTH.OTP_SENT_SUCCESSFULLY,
               data: {
-                userUuid: data[0].userUuid,
-                providerUuid: data[0].providerUuid,
                 expiresInSeconds: OTP_VALIDITY_SECONDS
               }
             }
@@ -331,7 +355,7 @@ module.exports = (function () {
     try {
       let user, index;
 
-      if (![Constant.USERNAME, Constant.PASSWORD, Constant.VERIFICATION].includes(verifyFor)) {
+      if (![Constant.USERNAME, Constant.PASSWORD, Constant.VERIFICATION].includes(verifyFor) || typeof otp !== "string" || !otp) {
         return {
           code: 400,
           success: false,
@@ -418,15 +442,18 @@ module.exports = (function () {
             });
             if (user) {
               if (isOtpValid(user)) {
-                // resetPassword only needs the otpFor = 'P' row, so spending the OTP here is safe
-                await clearOtp(user);
+                // Swap the OTP for a one-time reset token. resetPassword only accepts this token.
+                const resetToken = crypto.randomBytes(32).toString("hex");
+                user.otp = hashResetToken(resetToken);
+                await user.save();
                 return {
                   code: 200,
                   success: true,
                   message: MESSAGE.AUTH.OTP_VERIFIED_SUCCESSFULLY,
                   data: {
                     userUuid: data[0].userUuid,
-                    providerUuid: data[0].providerUuid
+                    providerUuid: data[0].providerUuid,
+                    resetToken
                   }
                 };
               } else {
@@ -508,97 +535,71 @@ module.exports = (function () {
   /**
      * Reset openmrs password
      * @param { string } userUuid - User uuid
+     * @param { string } resetToken - Token returned by verifyOtp for forgot password
      * @param { string } newPassword - New password
      */
-  const resetPassword = async function (userUuid, newPassword) {
+  const resetPassword = async function (userUuid, resetToken, newPassword) {
     try {
-      const url = `/openmrs/ws/rest/v1/password/${userUuid}`;
-      let user = await user_settings.findOne({
+      if (typeof resetToken !== "string" || !resetToken) {
+        return {
+          code: 401,
+          success: false,
+          message: MESSAGE.AUTH.OTP_EXPIRED,
+          data: { reason: Constant.OTP_REASON.EXPIRED }
+        };
+      }
+
+      const user = await user_settings.findOne({
         where: {
-          user_uuid: userUuid,
+          user_uuid: String(userUuid),
           otpFor: "P",
+          otp: hashResetToken(resetToken),
         },
       });
 
-      let person = await new Promise((resolve, reject) => {
+      if (!user || moment().diff(moment(user.updatedAt), "seconds") >= RESET_TOKEN_VALIDITY_SECONDS) {
+        return {
+          code: 401,
+          success: false,
+          message: MESSAGE.AUTH.OTP_EXPIRED,
+          data: { reason: Constant.OTP_REASON.EXPIRED }
+        };
+      }
+
+      // Spend the token before changing the password, so it works only once
+      await clearOtp(user);
+
+      const url = `/openmrs/ws/rest/v1/password/${encodeURIComponent(user.user_uuid)}`;
+      await axiosInstance.post(url, { newPassword }).catch((err) => {
+        throw err;
+      });
+
+      const person = await new Promise((resolve, reject) => {
         openMrsDB.query(
-          `SELECT u.username, u.system_id, u.uuid AS userUuid, p.uuid AS providerUuid, u.person_id, p.provider_id FROM users u LEFT JOIN provider p ON p.person_id = u.person_id WHERE u.uuid = '${userUuid}' OR u.system_id = '${userUuid}' AND p.retired = 0 AND u.retired = 0;`,        
+          `SELECT p.provider_id FROM users u LEFT JOIN provider p ON p.person_id = u.person_id WHERE u.uuid = ? AND p.retired = 0 AND u.retired = 0;`,
+          [user.user_uuid],
           (err, results, fields) => {
             if (err) reject(err);
             resolve(results);
           }
         );
-      }).catch((err) => {
-        throw err;
       });
 
-      if (user) {
-        const payload = {
-          newPassword,
-        };
-
-        await axiosInstance.post(url, payload).catch((err) => {
-          throw err;
-        });
-
-        // Get phoneNumber and email of the user
-        let attributes = await new Promise((resolve, reject) => {
-          openMrsDB.query(
-            `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pat.provider_attribute_type_id = pa.attribute_type_id WHERE pa.provider_id = ${person[0].provider_id} AND (pat.name = 'emailId' OR pat.name = 'phoneNumber' OR pat.name = 'countryCode') AND pa.voided = false`,          
-            (err, results, fields) => {
-              if (err) reject(err);
-              resolve(results);
-            }
-          );
-        }).catch((err) => {
-          throw err;
-        });
-
-        if (attributes.length) {
-          for (const element of attributes) {
-            if (element.attributeTypeName == Constant.PHONE_NUMBER) {
-              phoneNumber = element.attributeValue
-            }
-            // if (element.attributeTypeName == Constant.COUNTRY_CODE) {
-            //   countryCode = element.attributeValue
-            // }
-            if (element.attributeTypeName == Constant.EMAIL_ID) {
-              email = element.attributeValue
-            }
-          }
-
-          // If phoneNumber exists
-          if (phoneNumber) {
-
-          }
-          // Send email here
-          if (email) {
-            await sendEmailSuccess(email, MESSAGE.AUTH.PASSWORD_RESET_SUCCESSFUL);
-          }
-        } else {
-          return {
-            code: 200,
-            success: false,
-            message: MESSAGE.AUTH.NO_PHONENUMBER_EMAIL_UPDATED_FOR_THIS_USERNAME,
-            data: null
-          }
+      // Let the user know their password was changed
+      if (person.length) {
+        const attributes = await getProviderContactAttributes(person[0].provider_id);
+        const emailAttribute = attributes.find((element) => element.attributeTypeName == Constant.EMAIL_ID);
+        if (emailAttribute) {
+          await sendEmailSuccess(emailAttribute.attributeValue, MESSAGE.AUTH.PASSWORD_RESET_SUCCESSFUL);
         }
-
-
-        return {
-          code: 200,
-          success: true,
-          message: MESSAGE.AUTH.PASSWORD_RESET_SUCCESSFUL,
-          data: null,
-        };
-      } else {
-        return {
-          code: 200,
-          success: false,
-          message: MESSAGE.COMMON.USER_NOT_EXIST,
-          data: null,
-        };
       }
+
+      return {
+        code: 200,
+        success: true,
+        message: MESSAGE.AUTH.PASSWORD_RESET_SUCCESSFUL,
+        data: null,
+      };
     } catch (error) {
       if (error.code === null || error.code === undefined || error.code === 'ERR_BAD_REQUEST') {
         error.code = error.code === 'ERR_BAD_REQUEST' ? 400 : 500;
@@ -625,10 +626,14 @@ module.exports = (function () {
   ) {
     try {
       let provider_condition = "";
-      if(providerUuid) provider_condition = `AND p.uuid != '${providerUuid}'`;
-      let query = `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName, p.provider_id, p.person_id FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id WHERE pat.name = '${attributeType}' AND pa.value_reference = '${attributeValue}' AND p.retired = 0 AND pa.voided = false ${provider_condition}`;      
+      const replacements = [String(attributeType), String(attributeValue)];
+      if(providerUuid) {
+        provider_condition = `AND p.uuid != ?`;
+        replacements.push(String(providerUuid));
+      }
+      let query = `SELECT pa.value_reference AS attributeValue, pat.name AS attributeTypeName, p.provider_id, p.person_id FROM provider_attribute pa LEFT JOIN provider_attribute_type pat ON pa.attribute_type_id = pat.provider_attribute_type_id LEFT JOIN provider p ON p.provider_id = pa.provider_id WHERE pat.name = ? AND pa.value_reference = ? AND p.retired = 0 AND pa.voided = false ${provider_condition}`;
       let data = await new Promise((resolve, reject) => {
-        openMrsDB.query(query, (err, results, fields) => {
+        openMrsDB.query(query, replacements, (err, results, fields) => {
           if (err) reject(err);
           resolve(results);
         });

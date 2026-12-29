@@ -13,12 +13,12 @@ const {
   getWebrtcStatuses
 } = require("../controllers/mindmap.controller");
 const authMiddleware = require("../middleware/auth");
+const isAdmin = require("../middleware/is-admin");
 // const limiter = require("../middleware/rate-limiter");
 // router.use(limiter);
 
 router.post("/mindmap/upload", [authMiddleware, addUpdateMindMap]);
 router.get("/mindmap", [authMiddleware, getMindmapKeys]);
-router.get("/mindmap/getWebrtcStatuses", [getWebrtcStatuses]);
 
 router.post("/mindmap/addUpdatekey", [authMiddleware, addUpdateLicenceKey]);
 router.get("/mindmap/details/:key", [authMiddleware, getMindmapDetails]);
@@ -27,7 +27,7 @@ router.get("/mindmap/download", [authMiddleware, downloadMindmaps]);
 router.post("/mindmap/toggleStatus", [authMiddleware, toggleMindmapActiveStatus]);
 router.get("/instructionRemarkList", [authMiddleware, getInstructionRemarks]);
 router.post("/instructionRemarks", [authMiddleware, addInstructionRemarks]);
-router.get("/mindmap/getWebrtcStatuses", [authMiddleware, getWebrtcStatuses]);
+router.get("/mindmap/getWebrtcStatuses", [authMiddleware, isAdmin, getWebrtcStatuses]);
 
 router.use("/mindmap", require("./notification.route"));
 router.use("/messages", require("./message.route"));

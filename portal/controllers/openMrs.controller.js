@@ -1,6 +1,6 @@
 const { MESSAGE } = require("../constants/messages");
 const openMrsDB = require("../handlers/mysql/mysqlOpenMrs");
-const { sendOtp, resetPassword, _getFollowUpVisits } = require("../services/openmrs.service");
+const { _getFollowUpVisits } = require("../services/openmrs.service");
 const { logStream } = require("../logger/index");
 const {
   _getAwaitingVisits,
@@ -191,48 +191,6 @@ const getFollowUpVisit = async (req, res, next) => {
 };
 
 /**
- * IDA4 - forget password send OTP API
- * @param {*} req
- * @param {*} res
- * @param {*} next
- */
-const forgetPasswordSendOtp = async (req, res, next) => {
-  try {
-    logStream('debug', 'API call', 'Forget Password Send Otp');
-    const { userName, phoneNumber } = req.body;
-    const data = await sendOtp(userName, phoneNumber);
-    logStream('debug', 'Success', 'Forget Password Send Otp');
-    res.json(data);
-  } catch (error) {
-    logStream("error", error.message);
-    res.statusCode = 422;
-    res.json({ status: false, message: error.message });
-  }
-};
-
-/**
- * Request for reset the password of user.
- * @param {request} req
- * @param {response} res
- * @returns 
- */
-const forgetPasswordResetPassword = async (req, res, next) => {
-  try {
-    logStream('debug', 'API call', 'Forget Password Reset Password');
-    const { userUuid } = req.params;
-    const { newPassword, otp } = req.body;
-
-    const data = await resetPassword(userUuid, otp, newPassword);
-    logStream('debug', 'Success', 'Forget Password Reset Password');
-    res.json(data);
-  } catch (error) {
-    logStream("error", error.message);
-    res.statusCode = 422;
-    res.json({ status: false, message: error.message });
-  }
-};
-
-/**
  * Get awaiting visit.
  * @param {request} req
  * @param {response} res
@@ -409,8 +367,6 @@ const getReferredVisits = async (req, res, next) => {
 module.exports = {
   getVisitCounts,
   getFollowUpVisit,
-  forgetPasswordSendOtp,
-  forgetPasswordResetPassword,
   getAwaitingVisits,
   getPriorityVisits,
   getInProgressVisits,
